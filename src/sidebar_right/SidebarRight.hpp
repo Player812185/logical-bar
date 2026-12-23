@@ -1,0 +1,107 @@
+#pragma once
+
+#include "bar/BarState.hpp"
+#include "sidebar_right/SidebarRightRender.hpp"
+#include "wayland/WaylandApp.hpp"
+
+#include <cstdint>
+#include <functional>
+
+namespace lbar::sr {
+
+class SidebarRight {
+public:
+  SidebarRight(WaylandApp &wl, BarServices &svc);
+  ~SidebarRight();
+
+  void setOutput(OutputInfo *out) { output_ = out; }
+  void open();
+  void close();
+  void toggle();
+  void applyConfig();
+  bool isOpen() const { return open_; }
+
+  void tick(uint64_t nowMs);
+  uint64_t nextWakeupMs(uint64_t nowMs) const;
+  void requestRedraw();
+
+  SidebarRightViewState &viewState() { return vs_; }
+  std::function<void()> onStateChanged;
+
+private:
+  void render(cairo_t *cr, int w, int h);
+  void handleMotion(double x, double y);
+  void handleLeave();
+  void handleButton(uint32_t btn, bool pressed, double x, double y);
+  void handleAxis(double dx, double dy);
+  void handleKey(uint32_t keysym, uint32_t mods, const std::string &utf8);
+  void updateDraggedSlider(double x);
+  void openDialog(RightDialogKind kind, const std::string &originType = "");
+  void closeDialog();
+  void switchBottomTab(int nextTab);
+  void switchTodoTab(int nextTab);
+  void switchTimerTab(int nextTab);
+  void editToggleClick(const SrHitZone &hit, bool isRightClick);
+  void editToggleScroll(const SrHitZone &hit, int delta);
+  void updateEditDragPreview(double x, double y);
+  void commitEditDrag();
+  void cancelEditDrag();
+  void toggleNotifGroup(const std::string &appName);
+  void startDismissNotif(int id, bool left = false);
+  void startDismissGroup(const std::string &appName, bool left = false);
+  void startClearAllNotifications();
+
+  WaylandApp &wl_;
+  BarServices &svc_;
+  OutputInfo *output_ = nullptr;
+  LayerSurface surface_;
+  SidebarRightViewState vs_{};
+
+  // Interactive springs & tweens
+  SpringValue bottomHeightAnim_{350.0};
+  SpringValue centerOpacityAnim_{1.0};
+  SpringValue railIndicatorAnim_{0.0};
+  SpringValue bottomTabFadeAnim_{1.0};
+  SpringValue bottomTabSlideAnim_{0.0};
+  SpringValue todoTabIdx1_{0.0};
+  SpringValue todoTabIdx2_{0.0};
+  SpringValue timerTabIdx1_{0.0};
+  SpringValue timerTabIdx2_{0.0};
+  SpringValue editModeAnim_{0.0};
+  SpringValue dialogAnim_{0.0};
+  SpringValue todoModalAnim_{0.0};
+  SpringValue notifScrollAnim_{0.0};
+  SpringValue todoScrollAnim_{0.0};
+  SpringValue lapScrollAnim_{0.0};
+  SpringValue dialogScrollAnim_{0.0};
+  SpringValue dndToggledAnim_{0.0};
+  SpringValue dndBounceAnim_{0.0};
+  SpringValue dndWobbleAnim_{0.0};
+  SpringValue clearBounceAnim_{0.0};
+  SpringValue clearSweepAnim_{0.0};
+  SpringValue emptyPlaceholderAnim_{0.0};
+  SpringValue clearCascadeAnim_{0.0};
+  bool clearingAll_ = false;
+  std::vector<int> pendingDismissIds_;
+  std::vector<std::string> pendingDismissGroups_;
+  bool bottomHeightInit_ = false;
+
+  // Edit-mode drag candidate (becomes active after >= 6px move)
+  bool editDragCandidate_ = false;
+  double editDragStartX_ = 0.0;
+  double editDragStartY_ = 0.0;
+  int editDragOrigIdx_ = -1;
+  SrHitZone editDragHit_{};
+
+  // Notification swipe candidate
+  bool notifSwipeCandidate_ = false;
+  double notifSwipeStartX_ = 0.0;
+  double notifSwipeStartY_ = 0.0;
+  std::string notifSwipeApp_;
+
+  bool open_ = false;
+  double pointerX_ = 0.0;
+  double pointerY_ = 0.0;
+};
+
+} // namespace lbar::sr

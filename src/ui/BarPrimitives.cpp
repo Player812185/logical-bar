@@ -1,0 +1,1055 @@
+#include "ui/BarPrimitives.hpp"
+
+#include <pango/pangocairo.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace lbar::ui {
+
+namespace {
+
+inline double snapDevice(cairo_t *cr, double v) {
+  cairo_matrix_t m;
+  cairo_get_matrix(cr, &m);
+  double sx = std::abs(m.xx);
+  if (sx <= 1e-4)
+    return v;
+  return std::round(v * sx) / sx;
+}
+
+struct ScratchMeasureCtx {
+  cairo_surface_t *surf = nullptr;
+  cairo_t *cr = nullptr;
+
+  cairo_t *get() {
+    if (!cr) {
+      surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+      if (surf && cairo_surface_status(surf) == CAIRO_STATUS_SUCCESS) {
+        cr = cairo_create(surf);
+      } else if (surf) {
+        cairo_surface_destroy(surf);
+        surf = nullptr;
+      }
+    }
+    return cr;
+  }
+
+  void reset() {
+    if (cr) {
+      cairo_destroy(cr);
+      cr = nullptr;
+    }
+    if (surf) {
+      cairo_surface_destroy(surf);
+      surf = nullptr;
+    }
+  }
+
+  ~ScratchMeasureCtx() { reset(); }
+};
+
+ScratchMeasureCtx gScratchMeasure;
+
+inline void configureCrispContext(cairo_t *cr, PangoContext *ctx, bool hintOn) {
+  (void)cr;
+  if (!ctx)
+    return;
+  cairo_font_options_t *opts = cairo_font_options_create();
+  cairo_font_options_set_antialias(opts, CAIRO_ANTIALIAS_GRAY);
+  cairo_font_options_set_hint_style(
+      opts, hintOn ? CAIRO_HINT_STYLE_SLIGHT : CAIRO_HINT_STYLE_NONE);
+  cairo_font_options_set_hint_metrics(
+      opts, hintOn ? CAIRO_HINT_METRICS_ON : CAIRO_HINT_METRICS_OFF);
+  pango_cairo_context_set_font_options(ctx, opts);
+  cairo_font_options_destroy(opts);
+}
+
+PangoFontDescription *makeTextFontDesc(const std::string &family, double sizePx,
+                                       int weight, int widthAxis) {
+  PangoFontDescription *desc = pango_font_description_new();
+  pango_font_description_set_family(desc, family.c_str());
+  pango_font_description_set_absolute_size(desc,
+                                           std::max(1.0, sizePx) * PANGO_SCALE);
+  if (family.find("Google Sans Flex") != std::string::npos) {
+    // Qt leaves Google Sans Flex at default opsz=18 and renders light-on-dark
+    // ~35 weight units lighter than Cairo sRGB alpha blending. Pango 1.58
+    // auto-sets opsz to point size (11..13), widening glyphs ~9%.
+    pango_font_description_set_weight(desc, PANGO_WEIGHT_NORMAL);
+    int effWght = std::clamp(weight - 35, 300, 900);
+    char varBuf[96];
+    if (widthAxis > 0) {
+      std::snprintf(varBuf, sizeof(varBuf), "opsz=18,wght=%d,wdth=%d", effWght,
+                    widthAxis);
+    } else {
+      std::snprintf(varBuf, sizeof(varBuf), "opsz=18,wght=%d", effWght);
+    }
+    pango_font_description_set_variations(desc, varBuf);
+  } else {
+    pango_font_description_set_weight(desc, static_cast<PangoWeight>(weight));
+  }
+  return desc;
+}
+
+void buildRoundedCornersPath(cairo_t *cr, double x, double y, double w,
+                             double h, double rTL, double rTR, double rBR,
+                             double rBL) {
+  if (w <= 0 || h <= 0)
+    return;
+  double maxR = std::min(w, h) * 0.5;
+  rTL = std::clamp(rTL, 0.0, maxR);
+  rTR = std::clamp(rTR, 0.0, maxR);
+  rBR = std::clamp(rBR, 0.0, maxR);
+  rBL = std::clamp(rBL, 0.0, maxR);
+
+  constexpr double kPi = 3.14159265358979323846;
+  cairo_new_sub_path(cr);
+  cairo_arc(cr, x + w - rTR, y + rTR, rTR, -0.5 * kPi, 0.0);
+  cairo_arc(cr, x + w - rBR, y + h - rBR, rBR, 0.0, 0.5 * kPi);
+  cairo_arc(cr, x + rBL, y + h - rBL, rBL, 0.5 * kPi, kPi);
+  cairo_arc(cr, x + rTL, y + rTL, rTL, kPi, 1.5 * kPi);
+  cairo_close_path(cr);
+}
+
+} // namespace
+
+// =========================================================================
+// HoverAnimSet
+// =========================================================================
+
+HoverAnimSet::Entry &HoverAnimSet::ensure(int id) { return map_[id]; }
+
+void HoverAnimSet::setHovered(int id, uint64_t nowMs) {
+  if (id == hoveredId_)
+    return;
+  if (hoveredId_ != 0) {
+    auto it = map_.find(hoveredId_);
+    if (it != map_.end()) {
+      it->second.hover.animateTo(0.0, motion::effectsFast(), nowMs);
+    }
+  }
+  hoveredId_ = id;
+  if (hoveredId_ != 0) {
+    ensure(hoveredId_)
+        .hover.animateTo(1.0, motion::effectsFast(), nowMs);
+  }
+}
+
+void HoverAnimSet::setPressed(int id, bool pressed, uint64_t nowMs) {
+  if (pressed) {
+    if (pressedId_ != 0 && pressedId_ != id) {
+      auto it = map_.find(pressedId_);
+      if (it != map_.end())
+        it->second.press.animateTo(0.0, motion::spatialFast(), nowMs);
+    }
+    pressedId_ = id;
+    if (id != 0)
+      ensure(id).press.animateTo(1.0, motion::spatialFast(), nowMs);
+  } else {
+    if (pressedId_ != 0) {
+      auto it = map_.find(pressedId_);
+      if (it != map_.end())
+        it->second.press.animateTo(0.0, motion::spatialFast(), nowMs);
+    }
+    if (id != 0) {
+      auto it = map_.find(id);
+      if (it != map_.end())
+        it->second.press.animateTo(0.0, motion::spatialFast(), nowMs);
+    }
+    pressedId_ = 0;
+  }
+}
+
+void HoverAnimSet::onPointerLeave(uint64_t nowMs) {
+  setHovered(0, nowMs);
+  setPressed(0, false, nowMs);
+}
+
+bool HoverAnimSet::tick(uint64_t nowMs, bool active) {
+  bool dirty = false;
+  for (auto it = map_.begin(); it != map_.end();) {
+    if (!active) {
+      it->second.hover.animateTo(0.0, motion::effectsFast(), nowMs);
+      it->second.press.animateTo(0.0, motion::spatialFast(), nowMs);
+    }
+    dirty |= it->second.hover.update(nowMs);
+    dirty |= it->second.press.update(nowMs);
+    bool settled = !it->second.hover.running() && !it->second.press.running();
+    bool zero = std::abs(it->second.hover.value()) < 0.001 &&
+                std::abs(it->second.press.value()) < 0.001;
+    if (settled && zero && it->first != hoveredId_ && it->first != pressedId_) {
+      it = map_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  return dirty;
+}
+
+bool HoverAnimSet::running() const {
+  for (const auto &[id, e] : map_) {
+    if (e.hover.running() || e.press.running())
+      return true;
+  }
+  return false;
+}
+
+double HoverAnimSet::hover(int id) const {
+  auto it = map_.find(id);
+  return (it != map_.end()) ? std::clamp(it->second.hover.value(), 0.0, 1.0)
+                            : 0.0;
+}
+
+double HoverAnimSet::press(int id) const {
+  auto it = map_.find(id);
+  return (it != map_.end()) ? std::clamp(it->second.press.value(), -0.25, 1.25)
+                            : 0.0;
+}
+
+void HoverAnimSet::eraseRange(int minId, int maxId) {
+  for (auto it = map_.begin(); it != map_.end();) {
+    if (it->first >= minId && it->first <= maxId) {
+      if (hoveredId_ == it->first)
+        hoveredId_ = 0;
+      if (pressedId_ == it->first)
+        pressedId_ = 0;
+      it = map_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+void HoverAnimSet::clear() {
+  map_.clear();
+  hoveredId_ = 0;
+  pressedId_ = 0;
+}
+
+// =========================================================================
+// Text & Symbols
+// =========================================================================
+
+Vec2 measureUiText(cairo_t *cr, const std::string &text,
+                   const std::string &family, double sizePx, int weight,
+                   int widthAxis) {
+  if (text.empty())
+    return {0.0, 0.0};
+  cairo_t *useCr = cr ? cr : gScratchMeasure.get();
+  if (!useCr)
+    return {0.0, 0.0};
+  std::string safe = lui::sanitizeUtf8(text);
+  PangoLayout *layout = pango_cairo_create_layout(useCr);
+  if (!layout)
+    return {0.0, 0.0};
+  configureCrispContext(useCr, pango_layout_get_context(layout), true);
+  PangoFontDescription *desc =
+      makeTextFontDesc(family, sizePx, weight, widthAxis);
+  pango_layout_set_font_description(layout, desc);
+  pango_font_description_free(desc);
+  pango_layout_set_text(layout, safe.c_str(), static_cast<int>(safe.size()));
+  int w = 0, h = 0;
+  pango_layout_get_pixel_size(layout, &w, &h);
+  g_object_unref(layout);
+  return {static_cast<double>(w), static_cast<double>(h)};
+}
+
+Vec2 measureUiTextWrapped(const std::string &text, const std::string &family,
+                          double sizePx, double maxWidth, int weight) {
+  if (text.empty())
+    return {0.0, 0.0};
+  cairo_t *cr = gScratchMeasure.get();
+  if (!cr)
+    return {0.0, 0.0};
+  std::string safe = lui::sanitizeUtf8(text);
+  PangoLayout *layout = pango_cairo_create_layout(cr);
+  if (!layout)
+    return {0.0, 0.0};
+  configureCrispContext(cr, pango_layout_get_context(layout), true);
+  PangoFontDescription *desc = makeTextFontDesc(family, sizePx, weight, 100);
+  pango_layout_set_font_description(layout, desc);
+  pango_font_description_free(desc);
+  pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+  if (maxWidth > 0) {
+    pango_layout_set_width(layout, static_cast<int>(maxWidth * PANGO_SCALE));
+  }
+  pango_layout_set_text(layout, safe.c_str(), static_cast<int>(safe.size()));
+  int w = 0, h = 0;
+  pango_layout_get_pixel_size(layout, &w, &h);
+  g_object_unref(layout);
+  return {static_cast<double>(w), static_cast<double>(h)};
+}
+
+void drawUiText(cairo_t *cr, const std::string &text, const Color &color,
+                const Rect &box, const UiTextOptions &opts) {
+  if (!cr || text.empty() || color.a * opts.alpha <= 0.001 || box.w <= 0.5)
+    return;
+  std::string safe = lui::sanitizeUtf8(text);
+
+  cairo_save(cr);
+  PangoLayout *layout = pango_cairo_create_layout(cr);
+  if (!layout) {
+    cairo_restore(cr);
+    return;
+  }
+  configureCrispContext(cr, pango_layout_get_context(layout), true);
+  PangoFontDescription *desc =
+      makeTextFontDesc(opts.family, opts.sizePx, opts.weight, opts.width);
+  pango_layout_set_font_description(layout, desc);
+  pango_font_description_free(desc);
+
+  if (opts.wrap) {
+    pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+    pango_layout_set_width(layout, static_cast<int>(box.w * PANGO_SCALE));
+    if (opts.maxLines > 0) {
+      pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+      pango_layout_set_height(layout, -opts.maxLines);
+    }
+  } else {
+    pango_layout_set_single_paragraph_mode(layout, FALSE);
+    pango_layout_set_width(layout, static_cast<int>(box.w * PANGO_SCALE));
+    if (opts.elideMiddle)
+      pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_MIDDLE);
+    else if (opts.elideRight)
+      pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+    else
+      pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_NONE);
+  }
+
+  if (opts.align == Align::Center)
+    pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+  else if (opts.align == Align::Right)
+    pango_layout_set_alignment(layout, PANGO_ALIGN_RIGHT);
+  else
+    pango_layout_set_alignment(layout, PANGO_ALIGN_LEFT);
+
+  pango_layout_set_text(layout, safe.c_str(), static_cast<int>(safe.size()));
+
+  int tw = 0, th = 0;
+  pango_layout_get_pixel_size(layout, &tw, &th);
+
+  double dx = snapDevice(cr, box.x);
+  double dy = box.y;
+  if (box.h > 0.0 && !opts.wrap) {
+    dy = box.y + (box.h - th) * 0.5;
+  }
+  dy = snapDevice(cr, dy);
+
+  // Give 1px safety margin on clip horizontally to avoid clipping negative left
+  // side-bearings (e.g. Google Sans Flex glyphs at 1x scale).
+  if (box.h > 0.0) {
+    cairo_rectangle(cr, box.x - 1.5, box.y - 2.0, box.w + 3.0, box.h + 4.0);
+    cairo_clip(cr);
+  }
+
+  lui::setColor(cr, color, opts.alpha);
+  cairo_move_to(cr, dx, dy);
+  pango_cairo_show_layout(cr, layout);
+  g_object_unref(layout);
+  cairo_restore(cr);
+}
+
+void drawSymbol(cairo_t *cr, const std::string &name, double iconSizePx,
+                const Color &color, double cx, double cy, double fill,
+                int weightOverride, double rotationRad) {
+  if (!cr || name.empty() || color.a <= 0.001 || iconSizePx <= 0.5)
+    return;
+  double clampedFill = std::clamp(fill, 0.0, 1.0);
+  int wght = (weightOverride > 0)
+                 ? weightOverride
+                 : static_cast<int>(std::round(360.0 + 180.0 * clampedFill));
+
+  cairo_save(cr);
+  PangoLayout *layout = pango_cairo_create_layout(cr);
+  if (!layout) {
+    cairo_restore(cr);
+    return;
+  }
+  configureCrispContext(cr, pango_layout_get_context(layout), false);
+
+  PangoFontDescription *desc = pango_font_description_new();
+  pango_font_description_set_family(desc, "Material Symbols Rounded");
+  pango_font_description_set_absolute_size(desc, iconSizePx * PANGO_SCALE);
+  pango_font_description_set_weight(desc, PANGO_WEIGHT_NORMAL);
+  char varBuf[96];
+  std::snprintf(varBuf, sizeof(varBuf), "FILL=%.1f,opsz=%.1f,wght=%d",
+                clampedFill, std::clamp(iconSizePx, 20.0, 48.0), wght);
+  pango_font_description_set_variations(desc, varBuf);
+  pango_layout_set_font_description(layout, desc);
+  pango_font_description_free(desc);
+
+  pango_layout_set_text(layout, name.c_str(), static_cast<int>(name.size()));
+  PangoRectangle ink{}, logical{};
+  pango_layout_get_pixel_extents(layout, &ink, &logical);
+
+  double drawX = -(logical.x + logical.width * 0.5);
+  double drawY = -(logical.y + logical.height * 0.5);
+  if (ink.width > 0 && ink.height > 0 && ink.width < logical.width * 2) {
+    // Center on ink box slightly blended with logical center for optical balance
+    drawX = -(ink.x + ink.width * 0.5);
+    drawY = -(ink.y + ink.height * 0.5);
+  }
+
+  cairo_translate(cr, snapDevice(cr, cx), snapDevice(cr, cy));
+  if (std::abs(rotationRad) > 1e-4)
+    cairo_rotate(cr, rotationRad);
+  lui::setColor(cr, color);
+  cairo_move_to(cr, drawX, drawY);
+  pango_cairo_show_layout(cr, layout);
+  g_object_unref(layout);
+  cairo_restore(cr);
+}
+
+// =========================================================================
+// Shapes & Decorators
+// =========================================================================
+
+void drawRoundedRectCorners(cairo_t *cr, double x, double y, double w, double h,
+                            double rTL, double rTR, double rBR, double rBL,
+                            const Color &fill, const Color &border,
+                            double borderWidth) {
+  if (w <= 0 || h <= 0)
+    return;
+  cairo_save(cr);
+  if (fill.a > 0.001) {
+    buildRoundedCornersPath(cr, x, y, w, h, rTL, rTR, rBR, rBL);
+    lui::setColor(cr, fill);
+    cairo_fill(cr);
+  }
+  if (border.a > 0.001 && borderWidth > 0.0) {
+    double ins = borderWidth * 0.5;
+    buildRoundedCornersPath(cr, x + ins, y + ins, w - borderWidth,
+                            h - borderWidth, std::max(0.0, rTL - ins),
+                            std::max(0.0, rTR - ins), std::max(0.0, rBR - ins),
+                            std::max(0.0, rBL - ins));
+    lui::setColor(cr, border);
+    cairo_set_line_width(cr, borderWidth);
+    cairo_stroke(cr);
+  }
+  cairo_restore(cr);
+}
+
+void drawRoundCorner(cairo_t *cr, double x, double y, double size,
+                     CornerKind kind, const Color &color) {
+  if (size <= 0.0 || color.a <= 0.001)
+    return;
+  constexpr double kPi = 3.14159265358979323846;
+  cairo_save(cr);
+  cairo_translate(cr, x, y);
+  cairo_new_path(cr);
+  switch (kind) {
+  case CornerKind::TopLeft:
+    cairo_move_to(cr, 0.0, 0.0);
+    cairo_line_to(cr, 0.0, size);
+    cairo_arc(cr, size, size, size, kPi, 1.5 * kPi);
+    cairo_close_path(cr);
+    break;
+  case CornerKind::TopRight:
+    cairo_move_to(cr, size, 0.0);
+    cairo_line_to(cr, 0.0, 0.0);
+    cairo_arc(cr, 0.0, size, size, -0.5 * kPi, 0.0);
+    cairo_close_path(cr);
+    break;
+  case CornerKind::BottomLeft:
+    cairo_move_to(cr, 0.0, size);
+    cairo_line_to(cr, size, size);
+    cairo_arc(cr, size, 0.0, size, 0.5 * kPi, kPi);
+    cairo_close_path(cr);
+    break;
+  case CornerKind::BottomRight:
+    cairo_move_to(cr, size, size);
+    cairo_line_to(cr, size, 0.0);
+    cairo_arc(cr, 0.0, 0.0, size, 0.0, 0.5 * kPi);
+    cairo_close_path(cr);
+    break;
+  }
+  lui::setColor(cr, color);
+  cairo_fill(cr);
+  cairo_restore(cr);
+}
+
+void drawMaterialShape(cairo_t *cr, MaterialShapeKind kind, double cx,
+                       double cy, double size, const Color &fill,
+                       double rotationRad) {
+  if (size <= 0.5 || fill.a <= 0.001)
+    return;
+  constexpr double kPi = 3.14159265358979323846;
+  cairo_save(cr);
+  cairo_translate(cr, cx, cy);
+  if (std::abs(rotationRad) > 1e-4)
+    cairo_rotate(cr, rotationRad);
+  double r = size * 0.5;
+  cairo_new_path(cr);
+
+  switch (kind) {
+  case MaterialShapeKind::PixelCircle: {
+    // Exact stepped pixel circle from material-shapes.js lines 582-599 (reps=2)
+    static const double kHalf[][2] = {
+        {1.000, 0.704}, {0.926, 0.704}, {0.926, 0.852}, {0.843, 0.852},
+        {0.843, 0.935}, {0.704, 0.935}, {0.704, 1.000}, {0.296, 1.000},
+        {0.296, 0.935}, {0.157, 0.935}, {0.157, 0.852}, {0.074, 0.852},
+        {0.074, 0.704}, {0.000, 0.704}, {0.000, 0.296}, {0.074, 0.296},
+        {0.074, 0.148}, {0.157, 0.148}, {0.157, 0.065}, {0.296, 0.065},
+        {0.296, 0.000}, {0.704, 0.000}, {0.704, 0.065}, {0.843, 0.065},
+        {0.843, 0.148}, {0.926, 0.148}, {0.926, 0.296}, {1.000, 0.296},
+    };
+    for (size_t i = 0; i < sizeof(kHalf) / sizeof(kHalf[0]); ++i) {
+      double px = (kHalf[i][0] - 0.5) * size;
+      double py = (kHalf[i][1] - 0.5) * size;
+      if (i == 0)
+        cairo_move_to(cr, px, py);
+      else
+        cairo_line_to(cr, px, py);
+    }
+    cairo_close_path(cr);
+    break;
+  }
+  case MaterialShapeKind::Ghostish: {
+    // Domed top arch + softly scalloped bottom matching material-shapes.js
+    cairo_arc(cr, 0.0, -r * 0.04, r * 0.92, kPi, 2.0 * kPi);
+    cairo_line_to(cr, r * 0.92, r * 0.72);
+    cairo_curve_to(cr, r * 0.92, r * 0.98, r * 0.56, r * 1.00, r * 0.34,
+                   r * 0.84);
+    cairo_curve_to(cr, r * 0.16, r * 0.70, -r * 0.16, r * 0.70, -r * 0.34,
+                   r * 0.84);
+    cairo_curve_to(cr, -r * 0.56, r * 1.00, -r * 0.92, r * 0.98, -r * 0.92,
+                   r * 0.72);
+    cairo_close_path(cr);
+    break;
+  }
+  case MaterialShapeKind::Cookie7Sided: {
+    // Smooth 7-lobed rounded cookie matching star(7, 1, 0.75, cornerRound50)
+    const int kSteps = 140;
+    for (int i = 0; i <= kSteps; ++i) {
+      double t = (2.0 * kPi * i) / kSteps - 0.5 * kPi;
+      double rad = r * (0.875 + 0.115 * std::cos(7.0 * t));
+      double px = rad * std::cos(t);
+      double py = rad * std::sin(t);
+      if (i == 0)
+        cairo_move_to(cr, px, py);
+      else
+        cairo_line_to(cr, px, py);
+    }
+    cairo_close_path(cr);
+    break;
+  }
+  case MaterialShapeKind::Clover4Leaf: {
+    const int kSteps = 128;
+    for (int i = 0; i <= kSteps; ++i) {
+      double t = (2.0 * kPi * i) / kSteps + 0.25 * kPi;
+      double rad = r * (0.82 + 0.18 * std::cos(4.0 * t));
+      double px = rad * std::cos(t);
+      double py = rad * std::sin(t);
+      if (i == 0)
+        cairo_move_to(cr, px, py);
+      else
+        cairo_line_to(cr, px, py);
+    }
+    cairo_close_path(cr);
+    break;
+  }
+  }
+
+  lui::setColor(cr, fill);
+  cairo_fill(cr);
+  cairo_restore(cr);
+}
+
+void drawClippedFilledCircularProgress(cairo_t *cr, double cx, double cy,
+                                       double size, double lineWidth,
+                                       double value, const Color &colPrimary,
+                                       const Color &colSecondary,
+                                       const std::string &iconName,
+                                       double iconSize,
+                                       bool accountForLightBleeding) {
+  if (size <= 0.0)
+    return;
+  double v = std::clamp(std::isfinite(value) ? value : 0.0, 0.0, 1.0);
+  double r = size * 0.5;
+  double arcR = r - lineWidth * 0.5 - (accountForLightBleeding ? 0.5 : 0.0);
+  constexpr double kPi = 3.14159265358979323846;
+
+  cairo_save(cr);
+  cairo_push_group(cr);
+
+  // Clip to full circle
+  cairo_new_path(cr);
+  cairo_arc(cr, cx, cy, r, 0.0, 2.0 * kPi);
+  cairo_clip(cr);
+
+  // Track circle
+  lui::setColor(cr, colSecondary);
+  cairo_new_path(cr);
+  cairo_arc(cr, cx, cy, r, 0.0, 2.0 * kPi);
+  cairo_fill(cr);
+
+  // Progress wedge + round stroke matching ShapePath in QML
+  if (v > 0.001) {
+    double startA = -0.5 * kPi;
+    double endA = startA + v * 2.0 * kPi;
+    cairo_new_path(cr);
+    if (v >= 0.999) {
+      cairo_arc(cr, cx, cy, std::max(0.5, arcR), 0.0, 2.0 * kPi);
+    } else {
+      cairo_move_to(cr, cx, cy);
+      cairo_arc(cr, cx, cy, std::max(0.5, arcR), startA, endA);
+      cairo_close_path(cr);
+    }
+    lui::setColor(cr, colPrimary);
+    cairo_fill_preserve(cr);
+    cairo_set_line_width(cr, lineWidth);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_stroke(cr);
+  }
+
+  // Punch out MaterialSymbol with DEST_OUT
+  if (!iconName.empty()) {
+    cairo_set_operator(cr, CAIRO_OPERATOR_DEST_OUT);
+    drawSymbol(cr, iconName, iconSize, Color{1, 1, 1, 1}, cx, cy, 1.0, 600);
+  }
+
+  cairo_pop_group_to_source(cr);
+  cairo_paint(cr);
+  cairo_restore(cr);
+}
+
+void drawClippedProgressBar(cairo_t *cr, double x, double y, double w, double h,
+                            double value, const Color &highlightColor,
+                            const Color &trackColor, const std::string &text,
+                            bool showBolt, const std::string &fontFamily,
+                            const std::string &iconFontFamily) {
+  (void)iconFontFamily;
+  if (w <= 0 || h <= 0)
+    return;
+  double v = std::clamp(std::isfinite(value) ? value : 0.0, 0.0, 1.0);
+  double pillR = h * 0.5;
+
+  cairo_save(cr);
+  cairo_push_group(cr);
+
+  // Clip to outer pill
+  lui::roundedRectPath(cr, x, y, w, h, pillR);
+  cairo_clip(cr);
+
+  // Track
+  lui::setColor(cr, trackColor);
+  cairo_rectangle(cr, x, y, w, h);
+  cairo_fill(cr);
+
+  // Progress fill
+  double fillW = w * v;
+  if (fillW > 0.5) {
+    lui::roundedRectPath(cr, x, y, fillW, h, 2.0);
+    lui::setColor(cr, highlightColor);
+    cairo_fill(cr);
+  }
+
+  // Knock out bolt + percentage text
+  cairo_set_operator(cr, CAIRO_OPERATOR_DEST_OUT);
+  int weight = (text.size() > 2) ? 500 : 600;
+  double fontSize = (showBolt || text.size() > 2) ? 11.5 : 12.5;
+  UiTextOptions topts;
+  topts.family = fontFamily;
+  topts.sizePx = fontSize;
+  topts.weight = weight;
+  topts.width = 0;
+  topts.align = Align::Center;
+  topts.elideRight = false;
+
+  Vec2 txtSize = measureUiText(cr, text, fontFamily, fontSize, weight, 0);
+  double boltW = showBolt ? 6.5 : 0.0;
+  double totalW = boltW + txtSize.x;
+  double startX = x + (w - totalW) * 0.5;
+  double cy = y + h * 0.5;
+
+  if (showBolt) {
+    drawSymbol(cr, "bolt", 10.5, Color{1, 1, 1, 1}, startX + 3.0, cy, 1.0, 600);
+  }
+  drawUiText(cr, text, Color{1, 1, 1, 1},
+             Rect{startX + boltW, y, txtSize.x + 1.5, h}, topts);
+
+  cairo_pop_group_to_source(cr);
+  cairo_paint(cr);
+  cairo_restore(cr);
+}
+
+void drawCircularProgress(cairo_t *cr, double cx, double cy, double size,
+                          double lineWidth, double value,
+                          const Color &colPrimary, const Color &colTrack) {
+  if (size <= 0.0)
+    return;
+  double v = std::clamp(std::isfinite(value) ? value : 0.0, 0.0, 1.0);
+  double r = std::max(1.0, (size - lineWidth) * 0.5);
+  constexpr double kPi = 3.14159265358979323846;
+
+  cairo_save(cr);
+  cairo_set_line_width(cr, lineWidth);
+  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+
+  cairo_new_path(cr);
+  cairo_arc(cr, cx, cy, r, 0.0, 2.0 * kPi);
+  lui::setColor(cr, colTrack);
+  cairo_stroke(cr);
+
+  if (v > 0.001) {
+    cairo_new_path(cr);
+    cairo_arc(cr, cx, cy, r, -0.5 * kPi, -0.5 * kPi + v * 2.0 * kPi);
+    lui::setColor(cr, colPrimary);
+    cairo_stroke(cr);
+  }
+  cairo_restore(cr);
+}
+
+// =========================================================================
+// M3 Expressive Slider (StyledSlider.qml Configuration.M)
+// =========================================================================
+
+void drawM3Slider(cairo_t *cr, const AppearancePalette &ap,
+                  const M3SliderProps &props) {
+  if (props.rect.w <= 10 || props.rect.h <= 10)
+    return;
+  double v = std::clamp(props.value, 0.0, 1.0);
+  double cy = props.rect.y + props.rect.h * 0.5;
+  double trackY = cy - props.trackHeight * 0.5;
+  double handleW = props.pressed ? 1.5 : props.handleWidth;
+  double effW =
+      std::max(1.0, props.rect.w - props.handleMargins * 2.0);
+  double handleCenterX = props.rect.x + props.handleMargins + v * effW;
+  double gapHalf = handleW * 0.5 + props.handleMargins;
+
+  // Build split points from dividers
+  std::vector<double> filtered;
+  for (double dv : props.dividers) {
+    if (std::abs(dv - v) * effW > gapHalf - props.dividerMargins &&
+        dv > 0.01 && dv < 0.99) {
+      filtered.push_back(dv);
+    }
+  }
+  std::sort(filtered.begin(), filtered.end());
+
+  cairo_save(cr);
+  // Left (highlighted) segments
+  std::vector<double> leftPts = {0.0};
+  for (double dv : filtered) {
+    if (dv < v)
+      leftPts.push_back(dv);
+  }
+  leftPts.push_back(v);
+  for (size_t i = 0; i + 1 < leftPts.size(); ++i) {
+    double lx =
+        (i == 0)
+            ? props.rect.x
+            : (props.rect.x + props.handleMargins + leftPts[i] * effW +
+               props.dividerMargins);
+    double rx = (i + 1 == leftPts.size() - 1)
+                    ? (handleCenterX - gapHalf)
+                    : (props.rect.x + props.handleMargins +
+                       leftPts[i + 1] * effW - props.dividerMargins);
+    double sw = rx - lx;
+    if (sw > 0.5) {
+      double rL = (i == 0) ? props.trackRadius : props.unsharpenRadius;
+      drawRoundedRectCorners(cr, lx, trackY, sw, props.trackHeight, rL,
+                             props.unsharpenRadius, props.unsharpenRadius, rL,
+                             ap.colors.colPrimary.withAlpha(props.alpha));
+    }
+  }
+
+  // Right (inactive) segments
+  std::vector<double> rightPts = {v};
+  for (double dv : filtered) {
+    if (dv > v)
+      rightPts.push_back(dv);
+  }
+  rightPts.push_back(1.0);
+  for (size_t i = 0; i + 1 < rightPts.size(); ++i) {
+    double lx = (i == 0)
+                    ? (handleCenterX + gapHalf)
+                    : (props.rect.x + props.handleMargins + rightPts[i] * effW +
+                       props.dividerMargins);
+    double rx = (i + 1 == rightPts.size() - 1)
+                    ? (props.rect.x + props.rect.w)
+                    : (props.rect.x + props.handleMargins +
+                       rightPts[i + 1] * effW - props.dividerMargins);
+    double sw = rx - lx;
+    if (sw > 0.5) {
+      double rR = (i + 1 == rightPts.size() - 1) ? props.trackRadius
+                                                 : props.unsharpenRadius;
+      drawRoundedRectCorners(
+          cr, lx, trackY, sw, props.trackHeight, props.unsharpenRadius, rR, rR,
+          props.unsharpenRadius,
+          ap.colors.colSecondaryContainer.withAlpha(props.alpha));
+    }
+  }
+
+  // Stop indicator dots
+  for (double sv : props.stopIndicators) {
+    double dotX = props.rect.x + props.handleMargins + sv * effW;
+    Color dc = (sv > v) ? ap.colors.colOnSecondaryContainer
+                        : ap.colors.colOnPrimary;
+    cairo_new_path(cr);
+    cairo_arc(cr, dotX, cy, props.trackDotSize * 0.5, 0.0, 2.0 * 3.14159265359);
+    lui::setColor(cr, dc, props.alpha);
+    cairo_fill(cr);
+  }
+
+  // Handle pill
+  double hx = handleCenterX - handleW * 0.5;
+  double hy = cy - props.handleHeight * 0.5;
+  lui::drawRoundedRect(cr, hx, hy, handleW, props.handleHeight, handleW * 0.5,
+                       ap.colors.colPrimary.withAlpha(props.alpha));
+
+  // Primary icon (right end or carried left of handle if >= 0.9)
+  if (!props.primarySymbol.empty()) {
+    bool nearFull = (v >= 0.9);
+    double iconX = nearFull ? (handleCenterX - 18.0)
+                            : (props.rect.x + props.rect.w - 18.0);
+    Color ic = nearFull ? ap.colors.colOnPrimary
+                        : ap.colors.colOnSecondaryContainer;
+    drawSymbol(cr, props.primarySymbol, 20.0, ic.withAlpha(props.alpha), iconX,
+               cy, 0.0);
+  }
+
+  // Secondary icon (e.g. gamma/brightness split at 0.3)
+  if (!props.secondarySymbol.empty() && props.secondaryLocation > 0.0) {
+    double loc = props.secondaryLocation;
+    bool nearIcon = (loc - v <= 0.1) &&
+                    (loc - v > (handleW + 8.0 - 14.0) / effW);
+    double iconX = nearIcon
+                       ? (handleCenterX - 18.0)
+                       : (props.rect.x + props.handleMargins + loc * effW -
+                          18.0);
+    Color ic = (v >= loc - 0.1) ? ap.colors.colOnPrimary
+                                : ap.colors.colOnSecondaryContainer;
+    drawSymbol(cr, props.secondarySymbol, 20.0, ic.withAlpha(props.alpha),
+               iconX, cy, 0.0);
+  }
+
+  cairo_restore(cr);
+}
+
+// =========================================================================
+// Popups, Tooltips, Buttons, Tabs
+// =========================================================================
+
+void drawPopupCard(cairo_t *cr, const AppearancePalette &ap, const Rect &rect,
+                   double radius, const Color &bg, double alpha) {
+  if (rect.w <= 0 || rect.h <= 0 || alpha <= 0.001)
+    return;
+  cairo_save(cr);
+  lui::drawSoftShadow(cr, rect.x, rect.y, rect.w, rect.h, radius,
+                      ap.colors.colShadow.withAlpha(ap.colors.colShadow.a *
+                                                    alpha),
+                      9.0, 1.0);
+  lui::drawRoundedRect(
+      cr, rect.x, rect.y, rect.w, rect.h, radius, bg.withAlpha(bg.a * alpha),
+      ap.colors.colLayer0Border.withAlpha(ap.colors.colLayer0Border.a * alpha),
+      1.0);
+  cairo_restore(cr);
+}
+
+void drawStyledTooltip(cairo_t *cr, const AppearancePalette &ap,
+                       const std::string &text, double anchorCenterX,
+                       double anchorY, bool belowAnchor, double maxWidth,
+                       double alpha) {
+  if (text.empty() || alpha <= 0.001)
+    return;
+  cairo_save(cr);
+  double padX = 10.0;
+  double padY = 5.0;
+  Vec2 sz = measureUiTextWrapped(text, ap.fontFamily.main, ap.fontSize.smaller,
+                                 std::max(60.0, maxWidth - padX * 2.0), 450);
+  double w = sz.x + padX * 2.0;
+  double h = sz.y + padY * 2.0;
+  double x = anchorCenterX - w * 0.5;
+  double y = belowAnchor ? anchorY : (anchorY - h);
+
+  lui::drawRoundedRect(cr, x, y, w, h, ap.rounding.verysmall,
+                       ap.colors.colTooltip.withAlpha(alpha));
+  UiTextOptions topts;
+  topts.family = ap.fontFamily.main;
+  topts.sizePx = ap.fontSize.smaller;
+  topts.weight = 450;
+  topts.align = Align::Center;
+  topts.wrap = true;
+  topts.maxLines = 4;
+  topts.alpha = alpha;
+  drawUiText(cr, text, ap.colors.colOnTooltip,
+             Rect{x + padX, y + padY, sz.x, sz.y}, topts);
+  cairo_restore(cr);
+}
+
+void drawPopupHeaderRow(cairo_t *cr, const AppearancePalette &ap, double x,
+                        double y, double h, const std::string &icon,
+                        const std::string &label) {
+  double cy = y + h * 0.5;
+  drawSymbol(cr, icon, ap.fontSize.large, ap.colors.colOnSurfaceVariant,
+             x + ap.fontSize.large * 0.5, cy, 0.0, 600);
+  UiTextOptions topts;
+  topts.family = ap.fontFamily.main;
+  topts.sizePx = ap.fontSize.normal;
+  topts.weight = 600;
+  topts.elideRight = false;
+  drawUiText(cr, label, ap.colors.colOnSurfaceVariant,
+             Rect{x + ap.fontSize.large + 5.0, y, 400.0, h}, topts);
+}
+
+void drawPopupValueRow(cairo_t *cr, const AppearancePalette &ap, double x,
+                       double y, double w, double h, const std::string &icon,
+                       const std::string &label, const std::string &value) {
+  double cy = y + h * 0.5;
+  drawSymbol(cr, icon, ap.fontSize.large, ap.colors.colOnSurfaceVariant,
+             x + ap.fontSize.large * 0.5, cy, 0.0);
+  double lx = x + ap.fontSize.large + 4.0;
+  double valW = value.empty()
+                    ? 0.0
+                    : measureUiText(cr, value, ap.fontFamily.main,
+                                    ap.fontSize.small, 450)
+                          .x +
+                          8.0;
+  UiTextOptions lopts;
+  lopts.family = ap.fontFamily.main;
+  lopts.sizePx = ap.fontSize.small;
+  lopts.weight = 450;
+  drawUiText(cr, label, ap.colors.colOnSurfaceVariant,
+             Rect{lx, y, std::max(10.0, w - (lx - x) - valW), h}, lopts);
+
+  if (!value.empty()) {
+    UiTextOptions vopts = lopts;
+    vopts.align = Align::Right;
+    vopts.elideRight = false;
+    drawUiText(cr, value, ap.colors.colOnSurfaceVariant,
+               Rect{x + w - valW, y, valW, h}, vopts);
+  }
+}
+
+void drawRippleButton(cairo_t *cr, const Rect &rect, double radius,
+                      const Color &bg, const Color &hoverBg,
+                      const Color &activeBg, double hover, double press,
+                      double alpha) {
+  double h = std::clamp(hover, 0.0, 1.0);
+  double p = std::clamp(press, 0.0, 1.0);
+  Color col = Color::mix(hoverBg, bg, h);
+  col = Color::mix(activeBg, col, p);
+  col.a *= alpha;
+  if (col.a > 0.001) {
+    lui::drawRoundedRect(cr, rect.x, rect.y, rect.w, rect.h, radius, col);
+  }
+}
+
+void drawToolbarTabBar(cairo_t *cr, const AppearancePalette &ap,
+                       const Rect &barRect,
+                       const std::vector<TabBarItem> &items,
+                       const std::vector<Rect> &itemRects, double indicatorX,
+                       double indicatorW, int currentIndex,
+                       const std::vector<double> &hovers, double alpha) {
+  // Active sliding pill behind text
+  if (indicatorW > 1.0) {
+    lui::drawRoundedRect(
+        cr, indicatorX, barRect.y, indicatorW, barRect.h, barRect.h * 0.5,
+        ap.colors.colSecondaryContainer.withAlpha(alpha));
+  }
+  for (size_t i = 0; i < items.size() && i < itemRects.size(); ++i) {
+    const auto &r = itemRects[i];
+    bool isCur = (static_cast<int>(i) == currentIndex);
+    double hov = (i < hovers.size()) ? hovers[i] : 0.0;
+    if (!isCur && hov > 0.01) {
+      lui::drawRoundedRect(
+          cr, r.x, r.y, r.w, r.h, r.h * 0.5,
+          ap.colors.colOnSurface.withAlpha(0.05 * hov * alpha));
+    }
+    double iconSize = 22.0;
+    Vec2 ts = measureUiText(cr, items[i].label, ap.fontFamily.main,
+                            ap.fontSize.small, 450);
+    double contentW = iconSize + 6.0 + ts.x;
+    double sx = r.x + (r.w - contentW) * 0.5;
+    double cy = r.y + r.h * 0.5;
+    Color fg = (isCur ? ap.colors.colOnSecondaryContainer
+                      : ap.colors.colOnSurface)
+                   .withAlpha(alpha);
+    drawSymbol(cr, items[i].icon, iconSize, fg, sx + iconSize * 0.5, cy,
+               isCur ? 1.0 : 0.0);
+    UiTextOptions topts;
+    topts.family = ap.fontFamily.main;
+    topts.sizePx = ap.fontSize.small;
+    topts.weight = 450;
+    topts.elideRight = false;
+    drawUiText(cr, items[i].label, fg,
+               Rect{sx + iconSize + 6.0, r.y, ts.x + 2.0, r.h}, topts);
+  }
+}
+
+void drawSecondaryTabBar(cairo_t *cr, const AppearancePalette &ap,
+                         const Rect &barRect,
+                         const std::vector<TabBarItem> &items,
+                         double indicatorIdx1, double indicatorIdx2,
+                         int currentIndex, const std::vector<double> &hovers,
+                         double alpha) {
+  if (items.empty())
+    return;
+  double tabW = barRect.w / static_cast<double>(items.size());
+
+  // Bottom border
+  drawDivider(cr, barRect.x, barRect.y + barRect.h - 1.0, barRect.w, false,
+              ap.colors.colOutlineVariant.withAlpha(alpha));
+
+  // Sliding underline indicator
+  double pad = 8.0;
+  double leftIdx = std::min(indicatorIdx1, indicatorIdx2);
+  double rightIdx = std::max(indicatorIdx1, indicatorIdx2);
+  double ix = barRect.x + leftIdx * tabW + pad;
+  double iw = std::max(4.0, (rightIdx + 1.0) * tabW - pad - (ix - barRect.x));
+  drawRoundedRectCorners(cr, ix, barRect.y + barRect.h - 3.0, iw, 3.0, 3.0, 3.0,
+                         0.0, 0.0, ap.colors.colPrimary.withAlpha(alpha));
+
+  for (size_t i = 0; i < items.size(); ++i) {
+    Rect tr{barRect.x + i * tabW, barRect.y, tabW, barRect.h};
+    bool isCur = (static_cast<int>(i) == currentIndex);
+    double hov = (i < hovers.size()) ? hovers[i] : 0.0;
+    if (!isCur && hov > 0.01) {
+      lui::drawRoundedRect(
+          cr, tr.x + 3.0, tr.y + 3.0, tr.w - 6.0, tr.h - 6.0,
+          ap.rounding.normal,
+          ap.colors.colOnSurface.withAlpha(0.05 * hov * alpha));
+    }
+    Color fg = (isCur ? ap.colors.colPrimary : ap.colors.colOnSurfaceVariant)
+                   .withAlpha(alpha);
+    double iconSize = 18.0;
+    Vec2 ts = measureUiText(cr, items[i].label, ap.fontFamily.main,
+                            ap.fontSize.small, 450);
+    double contentW = iconSize + 6.0 + ts.x;
+    double sx = tr.x + (tr.w - contentW) * 0.5;
+    double cy = tr.y + tr.h * 0.5;
+    drawSymbol(cr, items[i].icon, iconSize, fg, sx + iconSize * 0.5, cy,
+               isCur ? 1.0 : 0.0);
+    UiTextOptions topts;
+    topts.family = ap.fontFamily.main;
+    topts.sizePx = ap.fontSize.small;
+    topts.weight = 450;
+    topts.elideRight = false;
+    drawUiText(cr, items[i].label, fg,
+               Rect{sx + iconSize + 6.0, tr.y, ts.x + 2.0, tr.h}, topts);
+  }
+}
+
+void drawDivider(cairo_t *cr, double x, double y, double len, bool vertical,
+                 const Color &color) {
+  if (len <= 0 || color.a <= 0.001)
+    return;
+  cairo_save(cr);
+  lui::setColor(cr, color);
+  if (vertical)
+    cairo_rectangle(cr, snapDevice(cr, x), y, 1.0, len);
+  else
+    cairo_rectangle(cr, x, snapDevice(cr, y), len, 1.0);
+  cairo_fill(cr);
+  cairo_restore(cr);
+}
+
+void clearPrimitiveCaches() {
+  gScratchMeasure.reset();
+  lui::clearRenderCaches();
+}
+
+} // namespace lbar::ui
