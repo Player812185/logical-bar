@@ -76,6 +76,7 @@ private:
   bool open_ = false;
   double pointerX_ = 0.0;
   double pointerY_ = 0.0;
+  int lastHoverAnimId_ = 0;
 };
 
 } // namespace lbar::sl

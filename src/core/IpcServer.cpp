@@ -2,6 +2,7 @@
 #include "core/Types.hpp"
 
 #include <cstring>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -87,7 +88,12 @@ void IpcServer::processEvents() {
     if (cfd < 0)
       break;
     char buf[256];
-    ssize_t n = read(cfd, buf, sizeof(buf) - 1);
+    // The client may not have written yet when accept() returns; wait briefly
+    // (bounded) instead of dropping the command on EAGAIN.
+    pollfd pfd{cfd, POLLIN, 0};
+    ssize_t n = -1;
+    if (poll(&pfd, 1, 50) > 0)
+      n = read(cfd, buf, sizeof(buf) - 1);
     close(cfd);
     if (n > 0) {
       buf[n] = '\0';

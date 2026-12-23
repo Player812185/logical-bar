@@ -156,6 +156,7 @@ void drawAiChat(cairo_t *cr, const BarServices &svc, const Rect &area,
     ui::drawUiText(cr, desc, ap.m3.m3outline,
                    Rect{descX, cy + 43.0, descW, 84.0}, dOpts);
     vs.aiMaxScroll = 0.0;
+    vs.mdCache.clear();
   } else {
     cairo_save(cr);
     lui::roundedRectPath(cr, msgArea.x, msgArea.y, msgArea.w, msgArea.h,
@@ -171,6 +172,7 @@ void drawAiChat(cairo_t *cr, const BarServices &svc, const Rect &area,
       double bodyW;
     };
     std::vector<MsgLayout> layouts;
+    layouts.reserve(msgs.size());
     double sumH = statusTopH + 6.0;
     double msgPad = 7.0;
     double headerH = 38.0;
@@ -217,6 +219,20 @@ void drawAiChat(cairo_t *cr, const BarServices &svc, const Rect &area,
                      (thinkH > 0.0 ? thinkH + 6.0 : 0.0) + bodyH;
       layouts.push_back({&m, std::move(sp), cardH, thinkH, bodyH, bodyW});
       sumH += cardH + 10.0;
+    }
+
+    // Drop markdown docs for messages that no longer exist / no longer render
+    // markdown, so the cache cannot grow without bound.
+    for (auto it = vs.mdCache.begin(); it != vs.mdCache.end();) {
+      bool used = false;
+      for (const auto &ml : layouts) {
+        if (ml.m->id == it->first && ml.m->renderMarkdown &&
+            !ml.split.bodyText.empty()) {
+          used = true;
+          break;
+        }
+      }
+      it = used ? std::next(it) : vs.mdCache.erase(it);
     }
 
     vs.aiMaxScroll = std::max(0.0, sumH - msgArea.h);

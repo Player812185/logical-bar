@@ -39,6 +39,9 @@ SidebarRight::SidebarRight(WaylandApp &wl, BarServices &svc)
 }
 
 SidebarRight::~SidebarRight() {
+  // Drop the callback capturing `this` so the service can't call into a dead
+  // object.
+  svc_.quickToggles.onRequestCloseSidebar = nullptr;
   if (surface_.surface())
     wl_.removeDismissableSurface(surface_.surface());
   surface_.destroy();

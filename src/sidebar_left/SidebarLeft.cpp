@@ -40,7 +40,11 @@ SidebarLeft::SidebarLeft(WaylandApp &wl, BarServices &svc)
   };
 }
 
-SidebarLeft::~SidebarLeft() { destroyActiveSurfaces(); }
+SidebarLeft::~SidebarLeft() {
+  // Callback captures `this`; don't leave it dangling in the shared service.
+  svc_.ai.onAssistantReply = nullptr;
+  destroyActiveSurfaces();
+}
 
 void SidebarLeft::bindCallbacks(WaylandSurfaceBase &surf) {
   surf.onRender = [this](cairo_t *cr, int w, int h) { render(cr, w, h); };
@@ -452,9 +456,12 @@ void SidebarLeft::handleMotion(double x, double y) {
   auto hit = hitTestSidebarLeft(vs_, x, y);
   uint64_t now = steadyNowMs();
   vs_.hoverAnims.setHovered(hit.animId, now);
+  bool changed = (hit.animId != lastHoverAnimId_);
+  lastHoverAnimId_ = hit.animId;
   if (hit.kind == SlHitKind::AiSuggestion && hit.index >= 0 &&
       hit.index != vs_.selectedSuggestion) {
     vs_.selectedSuggestion = hit.index;
+    changed = true;
   }
   if (hit.kind == SlHitKind::AiInput || hit.kind == SlHitKind::TransInput)
     wl_.setCursor(CursorKind::IBeam);
@@ -463,10 +470,13 @@ void SidebarLeft::handleMotion(double x, double y) {
     wl_.setCursor(CursorKind::Pointer);
   else
     wl_.setCursor(CursorKind::Default);
-  requestRedraw();
+  // Hover animations are driven by tick(); only redraw when state changed.
+  if (changed)
+    requestRedraw();
 }
 
 void SidebarLeft::handleLeave() {
+  lastHoverAnimId_ = 0;
   vs_.hoverAnims.onPointerLeave(steadyNowMs());
   wl_.setCursor(CursorKind::Default);
   requestRedraw();
@@ -666,7 +676,8 @@ void SidebarLeft::handleKey(uint32_t keysym, uint32_t mods,
     }
   }
 
-  if (vs_.tabs.empty())
+  if (vs_.tabs.empty() || vs_.activeTabIndex < 0 ||
+      vs_.activeTabIndex >= static_cast<int>(vs_.tabs.size()))
     return;
   SlTabKind cur = vs_.tabs[vs_.activeTabIndex];
   if (cur == SlTabKind::Intelligence) {

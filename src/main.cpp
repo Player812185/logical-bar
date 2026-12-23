@@ -179,33 +179,26 @@ int main(int argc, char **argv) {
   wl.onModifiersChanged = [&](uint32_t mods) {
     svc.state.superDown = (mods & lbar::kModSuper) != 0;
   };
+  auto applyBarVisibility = [&]() {
+    for (auto &b : bars)
+      b->applyConfig();
+    osd.applyConfig();
+    mediaControls.applyConfig();
+    sidebarLeft.applyConfig();
+    sidebarRight.applyConfig();
+  };
   ipc.onCommand = [&](const std::string &cmd) {
     if (cmd == "quit") {
       gRunning = 0;
     } else if (cmd == "bar toggle") {
       svc.state.barOpen = !svc.state.barOpen;
-      for (auto &b : bars)
-        b->applyConfig();
-      osd.applyConfig();
-      mediaControls.applyConfig();
-      sidebarLeft.applyConfig();
-      sidebarRight.applyConfig();
+      applyBarVisibility();
     } else if (cmd == "bar open") {
       svc.state.barOpen = true;
-      for (auto &b : bars)
-        b->applyConfig();
-      osd.applyConfig();
-      mediaControls.applyConfig();
-      sidebarLeft.applyConfig();
-      sidebarRight.applyConfig();
+      applyBarVisibility();
     } else if (cmd == "bar close") {
       svc.state.barOpen = false;
-      for (auto &b : bars)
-        b->applyConfig();
-      osd.applyConfig();
-      mediaControls.applyConfig();
-      sidebarLeft.applyConfig();
-      sidebarRight.applyConfig();
+      applyBarVisibility();
     } else if (cmd == "reload") {
       svc.cfg.reloadAll();
       svc.quickToggles.reloadManifests();
@@ -246,6 +239,8 @@ int main(int argc, char **argv) {
 
   rebuildBars();
 
+  std::vector<pollfd> fds;
+  fds.reserve(16);
   while (gRunning) {
     uint64_t now = lbar::steadyNowMs();
     wl.tick(now);
@@ -278,7 +273,7 @@ int main(int argc, char **argv) {
                         ? -1
                         : static_cast<int>(std::min<uint64_t>(nextMs, 60000));
 
-    std::vector<pollfd> fds;
+    fds.clear();
     int wlFd = wl.displayFd();
     int ipcFd = ipc.fd();
     int cfgFd = svc.cfg.inotifyFd();
