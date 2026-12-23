@@ -21,6 +21,7 @@ struct NotificationEntry {
   std::string urgency = "Normal"; // Low, Normal, Critical
   int64_t timeMs = 0;
   std::vector<NotificationAction> actions;
+  std::string image;
 };
 
 struct NotificationGroupData {
@@ -65,6 +66,7 @@ private:
   int unread_ = 0;
   int inotifyFd_ = -1;
   int wd_ = -1;
+  uint64_t suppressReloadUntilMs_ = 0;
 };
 
 } // namespace lbar

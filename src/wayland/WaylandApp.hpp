@@ -59,11 +59,6 @@ struct ShmSlot {
   int height = 0;
   int stride = 0;
   bool busy = false;
-  int dirtyX = 0;
-  int dirtyY = 0;
-  int dirtyW = 0;
-  int dirtyH = 0;
-  bool hasDirtyRect = false;
 };
 
 class WaylandApp;

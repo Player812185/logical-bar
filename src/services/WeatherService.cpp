@@ -4,14 +4,38 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cstdio>
 #include <ctime>
 #include <limits>
+#include <string_view>
 
 using json = nlohmann::json;
 
 namespace lbar {
 
+namespace {
+std::string urlEncode(std::string_view s) {
+  std::string out;
+  out.reserve(s.size() * 2);
+  for (unsigned char c : s) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' ||
+        c == '~') {
+      out.push_back(static_cast<char>(c));
+    } else if (c == ' ') {
+      out.push_back('+');
+    } else {
+      char buf[4];
+      std::snprintf(buf, sizeof(buf), "%%%02X", c);
+      out.append(buf, 3);
+    }
+  }
+  return out;
+}
+} // namespace
+
 WeatherService::WeatherService(ProcessRunner &runner) : runner_(runner) {}
+WeatherService::~WeatherService() { *alive_ = false; }
 
 void WeatherService::configure(bool enabled, bool useGps,
                                const std::string &city, bool useUscs,
@@ -33,14 +57,13 @@ void WeatherService::refresh() {
   fetching_ = true;
   nextFetchMs_ = steadyNowMs() + static_cast<uint64_t>(intervalMs_);
 
-  std::string cityQuery = trimCopy(city_);
-  for (char &c : cityQuery) {
-    if (c == ' ')
-      c = '+';
-  }
+  std::string cityQuery = urlEncode(trimCopy(city_));
   std::string url = "https://wttr.in/" + cityQuery + "?format=j1";
-  runner_.runAsync({"curl", "-s", "--max-time", "10", url},
-                   [this](int code, std::string out) {
+  auto alive = alive_;
+  runner_.runAsync({"curl", "-s", "--max-time", "10", "--", url},
+                   [this, alive](int code, std::string out) {
+                     if (!*alive)
+                       return;
                      fetching_ = false;
                      if (code == 0 && !out.empty()) {
                        parseJson(out);

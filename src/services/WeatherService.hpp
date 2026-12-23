@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 
 namespace lbar {
@@ -29,6 +30,7 @@ struct WeatherData {
 class WeatherService {
 public:
   explicit WeatherService(ProcessRunner &runner);
+  ~WeatherService();
 
   void configure(bool enabled, bool useGps, const std::string &city,
                  bool useUscs, int fetchIntervalMin);
@@ -53,6 +55,7 @@ private:
   int intervalMs_ = 10 * 60 * 1000;
   uint64_t nextFetchMs_ = 0;
   bool fetching_ = false;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 } // namespace lbar

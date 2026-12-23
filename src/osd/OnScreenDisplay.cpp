@@ -253,6 +253,7 @@ void OnScreenDisplay::tick(uint64_t nowMs) {
 
   if (showing_ && hideAtMs_ > 0 && nowMs >= hideAtMs_) {
     hide();
+    return;
   }
 
   bool dirty = false;
@@ -261,11 +262,6 @@ void OnScreenDisplay::tick(uint64_t nowMs) {
   vs_.openSpatial = openAnim_.value();
   vs_.openFrac = showing_ ? 1.0 : std::clamp(openAnim_.value(), 0.0, 1.0);
   vs_.displayValue = displayValueAnim_.value();
-
-  if (!showing_ && !openAnim_.running() && vs_.openFrac < 0.01) {
-    surface_.destroy();
-    return;
-  }
 
   if (dirty)
     requestRedraw();

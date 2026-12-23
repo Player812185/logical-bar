@@ -4,17 +4,32 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 using json = nlohmann::json;
 
 namespace lbar {
+
+namespace {
+std::string escapeLuaString(const std::string &s) {
+  std::string out;
+  out.reserve(s.size());
+  for (char c : s) {
+    if (c == '\\' || c == '"')
+      out.push_back('\\');
+    out.push_back(c);
+  }
+  return out;
+}
+} // namespace
 
 HyprlandService::HyprlandService() = default;
 
@@ -77,20 +92,37 @@ std::string HyprlandService::sendCommand(const std::string &cmd) const {
   }
   std::strncpy(addr.sun_path, sock1Path_.c_str(), sizeof(addr.sun_path) - 1);
 
+  timeval tv{};
+  tv.tv_sec = 0;
+  tv.tv_usec = 500000;
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
   if (connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) < 0) {
     close(fd);
     return "";
   }
 
-  ssize_t w = write(fd, cmd.data(), cmd.size());
-  (void)w;
+  size_t off = 0;
+  while (off < cmd.size()) {
+    ssize_t w = write(fd, cmd.data() + off, cmd.size() - off);
+    if (w > 0)
+      off += static_cast<size_t>(w);
+    else if (w < 0 && errno == EINTR)
+      continue;
+    else
+      break;
+  }
   std::string resp;
   char buf[8192];
   while (true) {
     ssize_t n = read(fd, buf, sizeof(buf));
-    if (n <= 0)
+    if (n > 0)
+      resp.append(buf, static_cast<size_t>(n));
+    else if (n < 0 && errno == EINTR)
+      continue;
+    else
       break;
-    resp.append(buf, static_cast<size_t>(n));
   }
   close(fd);
   return resp;
@@ -117,8 +149,9 @@ void HyprlandService::stepWorkspace(int delta) const {
 }
 
 void HyprlandService::toggleSpecialWorkspace(const std::string &name) const {
-  dispatchLuaOrClassic("hl.dsp.workspace.toggle_special(\"" + name + "\")",
-                       "togglespecialworkspace " + name);
+  dispatchLuaOrClassic(
+      "hl.dsp.workspace.toggle_special(\"" + escapeLuaString(name) + "\")",
+      "togglespecialworkspace " + name);
 }
 
 void HyprlandService::moveCursor(int x, int y) const {
@@ -155,7 +188,13 @@ void HyprlandService::processEvents() {
       close(eventSockFd_);
       eventSockFd_ = -1;
       break;
+    } else if (errno == EINTR) {
+      continue;
+    } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      break;
     } else {
+      close(eventSockFd_);
+      eventSockFd_ = -1;
       break;
     }
   }

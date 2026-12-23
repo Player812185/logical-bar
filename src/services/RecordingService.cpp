@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cerrno>
 #include <csignal>
 #include <ctime>
 #include <filesystem>
@@ -113,8 +114,11 @@ void RecordingService::tick(uint64_t nowMs) {
   }
   if (state_.pid > 0 && nowMs >= nextLivenessMs_) {
     nextLivenessMs_ = nowMs + 3000;
-    if (kill(state_.pid, 0) != 0) {
+    if (kill(state_.pid, 0) < 0 && errno == ESRCH) {
       stopRecording();
+      state_ = {};
+      if (onChanged)
+        onChanged();
     }
   }
 }

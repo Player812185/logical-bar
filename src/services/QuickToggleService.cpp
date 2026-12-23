@@ -206,7 +206,7 @@ void QuickToggleService::processInotifyEvents() {
   }
   if (sawJson) {
     reloadPending_ = true;
-    reloadAtMs_ = 0;
+    reloadAtMs_ = steadyNowMs() + 100;
   }
 }
 

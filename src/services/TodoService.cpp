@@ -54,7 +54,7 @@ void TodoService::processInotifyEvents() {
       ptr += sizeof(struct inotify_event) + ev->len;
     }
   }
-  if (changed) {
+  if (changed && steadyNowMs() >= suppressReloadUntilMs_) {
     reload();
     if (onChanged)
       onChanged();
@@ -93,10 +93,18 @@ void TodoService::save() {
     j.push_back({{"content", it.content}, {"done", it.done}});
   }
   std::string tmp = filePath_ + ".lbar.tmp";
+  suppressReloadUntilMs_ = steadyNowMs() + 250;
   {
     std::ofstream out(tmp);
-    if (out.is_open())
-      out << j.dump(2) << "\n";
+    if (!out.is_open())
+      return;
+    out << j.dump(2) << "\n";
+    out.flush();
+    if (!out.good()) {
+      out.close();
+      fs::remove(tmp, ec);
+      return;
+    }
   }
   fs::rename(tmp, filePath_, ec);
   if (onChanged)

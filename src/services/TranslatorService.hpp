@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,7 @@ namespace lbar {
 class TranslatorService {
 public:
   explicit TranslatorService(ProcessRunner &runner);
+  ~TranslatorService();
 
   void init(const BarConfig &cfg);
   void configure(const std::string &src, const std::string &tgt, int delayMs);
@@ -53,6 +55,7 @@ private:
   uint64_t runAtMs_ = 0;
   bool busy_ = false;
   uint64_t seq_ = 0;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 } // namespace lbar

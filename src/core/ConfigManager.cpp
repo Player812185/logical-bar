@@ -99,11 +99,11 @@ void ConfigManager::processInotifyEvents() {
             name == "config.json") {
           if (now >= suppressReloadUntilMs_) {
             reloadPending_ = true;
-            reloadAtMs_ = 0;
+            reloadAtMs_ = now + 80;
           }
         } else if (ev->wd == wdColorsDir_ && name == "colors.json") {
           themeReloadPending_ = true;
-          themeReloadAtMs_ = 0;
+          themeReloadAtMs_ = now + 80;
         }
       }
       ptr += sizeof(struct inotify_event) + ev->len;
@@ -681,6 +681,7 @@ void ConfigManager::updateThemeColor(const std::string &k,
 }
 
 void ConfigManager::reloadTheme() {
+  appearance_.applyBaselineScheme(true);
   std::ifstream f(colorsFilePath_);
   if (f.is_open()) {
     try {
@@ -718,8 +719,14 @@ void ConfigManager::patchJsonFile(const std::function<void(void *)> &patcher) {
   suppressReloadUntilMs_ = steadyNowMs() + 350;
   {
     std::ofstream out(tmpPath);
-    if (out.is_open()) {
-      out << j.dump(4) << "\n";
+    if (!out.is_open())
+      return;
+    out << j.dump(4) << "\n";
+    out.flush();
+    if (!out.good()) {
+      out.close();
+      fs::remove(tmpPath, ec);
+      return;
     }
   }
   fs::rename(tmpPath, iiConfigFilePath_, ec);

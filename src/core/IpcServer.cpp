@@ -1,9 +1,12 @@
 #include "core/IpcServer.hpp"
 #include "core/Types.hpp"
 
+#include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -13,7 +16,10 @@ IpcServer::IpcServer() : sockPath_(socketPath()) {}
 IpcServer::~IpcServer() { stop(); }
 
 std::string IpcServer::socketPath() {
-  return runtimeDir() + "/logical-bar.sock";
+  const char *xdg = std::getenv("XDG_RUNTIME_DIR");
+  if (xdg && *xdg)
+    return std::string(xdg) + "/logical-bar.sock";
+  return "/tmp/logical-bar-" + std::to_string(getuid()) + ".sock";
 }
 
 bool IpcServer::sendCommand(const std::string &cmd) {
@@ -63,6 +69,7 @@ bool IpcServer::start() {
     listenFd_ = -1;
     return false;
   }
+  chmod(sockPath_.c_str(), 0600);
   if (listen(listenFd_, 8) < 0) {
     close(listenFd_);
     listenFd_ = -1;
@@ -88,12 +95,12 @@ void IpcServer::processEvents() {
     if (cfd < 0)
       break;
     char buf[256];
-    // The client may not have written yet when accept() returns; wait briefly
-    // (bounded) instead of dropping the command on EAGAIN.
-    pollfd pfd{cfd, POLLIN, 0};
-    ssize_t n = -1;
-    if (poll(&pfd, 1, 50) > 0)
-      n = read(cfd, buf, sizeof(buf) - 1);
+    ssize_t n = read(cfd, buf, sizeof(buf) - 1);
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      pollfd pfd{cfd, POLLIN, 0};
+      if (poll(&pfd, 1, 5) > 0)
+        n = read(cfd, buf, sizeof(buf) - 1);
+    }
     close(cfd);
     if (n > 0) {
       buf[n] = '\0';

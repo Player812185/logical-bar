@@ -60,14 +60,14 @@ int main(int argc, char **argv) {
   std::signal(SIGTERM, handleSignal);
   std::signal(SIGPIPE, SIG_IGN);
 
-  lbar::BarServices svc;
-  svc.initAll();
-
   lbar::WaylandApp wl;
   if (!wl.init()) {
     std::cerr << "logical-bar: failed to connect to Wayland compositor\n";
     return 1;
   }
+
+  lbar::BarServices svc;
+  svc.initAll();
 
   lbar::IpcServer ipc;
   ipc.start();
@@ -319,13 +319,13 @@ int main(int argc, char **argv) {
           svc.tray.processBusEvents();
         else if (p.fd == specFd)
           svc.spectrum.processEvents();
+        else if (p.fd == hyprFd)
+          svc.hyprland.processEvents();
+        else if (p.fd == ipcFd)
+          ipc.processEvents();
         else if (p.revents & POLLIN) {
-          if (p.fd == ipcFd)
-            ipc.processEvents();
-          else if (p.fd == cfgFd)
+          if (p.fd == cfgFd)
             svc.cfg.processInotifyEvents();
-          else if (p.fd == hyprFd)
-            svc.hyprland.processEvents();
           else if (p.fd == todoFd)
             svc.todo.processInotifyEvents();
           else if (p.fd == recFd)
@@ -346,6 +346,10 @@ int main(int argc, char **argv) {
     wl.flush();
   }
 
+  osd.hide();
+  mediaControls.close();
+  sidebarLeft.close();
+  sidebarRight.close();
   bars.clear();
   popups.hideImmediate();
   ipc.stop();

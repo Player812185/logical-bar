@@ -61,7 +61,7 @@ void NotificationService::processInotifyEvents() {
       ptr += sizeof(struct inotify_event) + ev->len;
     }
   }
-  if (changed) {
+  if (changed && steadyNowMs() >= suppressReloadUntilMs_) {
     size_t prevCount = list_.size();
     reload();
     if (!silent_ && list_.size() > prevCount) {
@@ -92,6 +92,7 @@ void NotificationService::reload() {
       n.appIcon = el.value("appIcon", "");
       n.summary = el.value("summary", "");
       n.body = el.value("body", "");
+      n.image = el.value("image", "");
       n.urgency = el.value("urgency", "Normal");
       n.timeMs = static_cast<int64_t>(el.value("time", 0.0));
       if (el.contains("actions") && el["actions"].is_array()) {
@@ -123,17 +124,25 @@ void NotificationService::save() {
         {"appIcon", n.appIcon},
         {"appName", n.appName},
         {"body", n.body},
-        {"image", ""},
+        {"image", n.image},
         {"summary", n.summary},
         {"time", static_cast<double>(n.timeMs)},
         {"urgency", n.urgency},
     });
   }
   std::string tmp = filePath_ + ".lbar.tmp";
+  suppressReloadUntilMs_ = steadyNowMs() + 250;
   {
     std::ofstream out(tmp);
-    if (out.is_open())
-      out << j.dump(2) << "\n";
+    if (!out.is_open())
+      return;
+    out << j.dump(2) << "\n";
+    out.flush();
+    if (!out.good()) {
+      out.close();
+      fs::remove(tmp, ec);
+      return;
+    }
   }
   fs::rename(tmp, filePath_, ec);
   if (onChanged)

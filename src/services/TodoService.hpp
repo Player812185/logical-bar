@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -39,6 +40,7 @@ private:
   std::vector<TodoItem> items_;
   int inotifyFd_ = -1;
   int wd_ = -1;
+  uint64_t suppressReloadUntilMs_ = 0;
 };
 
 } // namespace lbar

@@ -9,13 +9,15 @@
 namespace lbar {
 
 TranslatorService::TranslatorService(ProcessRunner &runner) : runner_(runner) {}
+TranslatorService::~TranslatorService() { *alive_ = false; }
 
 void TranslatorService::init(const BarConfig &cfg) {
   configure(cfg.translatorSourceLang, cfg.translatorTargetLang,
             cfg.translatorDelay);
+  auto alive = alive_;
   runner_.runAsync({"trans", "-list-languages", "-no-bidi"},
-                   [this](int code, std::string out) {
-                     if (code != 0 || out.empty())
+                   [this, alive](int code, std::string out) {
+                     if (!*alive || code != 0 || out.empty())
                        return;
                      std::vector<std::string> langs;
                      std::istringstream ss(out);
@@ -97,17 +99,18 @@ void TranslatorService::runTranslate() {
   }
   uint64_t mySeq = ++seq_;
   busy_ = true;
-  std::string cmd = "trans -brief -no-bidi -source " + shellQuote(sourceLang_) +
-                    " -target " + shellQuote(targetLang_) + " " +
-                    shellQuote(text);
-  runner_.runShellAsync(cmd, [this, mySeq](int code, std::string out) {
-    if (mySeq != seq_)
-      return;
-    busy_ = false;
-    if (code == 0)
-      translatedText_ = trimCopy(out);
-    notify();
-  });
+  auto alive = alive_;
+  runner_.runAsync(
+      {"trans", "-brief", "-no-bidi", "-source", sourceLang_, "-target",
+       targetLang_, "--", text},
+      [this, alive, mySeq](int code, std::string out) {
+        if (!*alive || mySeq != seq_)
+          return;
+        busy_ = false;
+        if (code == 0)
+          translatedText_ = trimCopy(out);
+        notify();
+      });
 }
 
 void TranslatorService::setSnapshotState(const std::string &src,

@@ -5,7 +5,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -50,6 +52,9 @@ struct AiTokenCount {
 class AiChatService {
 public:
   explicit AiChatService(ProcessRunner &runner);
+  ~AiChatService();
+
+  static bool isSafeChatName(std::string_view name);
 
   void init(const BarConfig &cfg);
   void syncExtraModels(const std::vector<ExtraAiModel> &extras);
@@ -123,6 +128,7 @@ private:
   int nextMsgId_ = 1;
   std::string keysPath_;
   std::string chatsDir_;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 } // namespace lbar

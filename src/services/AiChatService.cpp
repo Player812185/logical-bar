@@ -5,10 +5,12 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <sys/stat.h>
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -42,9 +44,71 @@ const std::vector<std::pair<std::string, std::string>> &allCommands() {
   return kCmds;
 }
 
+std::string curlConfigQuote(std::string_view s) {
+  std::string out;
+  out.reserve(s.size() + 2);
+  out.push_back('"');
+  for (char c : s) {
+    switch (c) {
+    case '\\':
+      out += "\\\\";
+      break;
+    case '"':
+      out += "\\\"";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    default:
+      out.push_back(c);
+      break;
+    }
+  }
+  out.push_back('"');
+  return out;
+}
+
+std::string jsonStrOr(const json &obj, const char *key,
+                      const std::string &def = "") {
+  if (obj.is_object()) {
+    auto it = obj.find(key);
+    if (it != obj.end() && it->is_string())
+      return it->get<std::string>();
+  }
+  return def;
+}
+
+int jsonIntOr(const json &obj, const char *key, int def) {
+  if (obj.is_object()) {
+    auto it = obj.find(key);
+    if (it != obj.end() && it->is_number_integer())
+      return it->get<int>();
+  }
+  return def;
+}
+
 } // namespace
 
 AiChatService::AiChatService(ProcessRunner &runner) : runner_(runner) {}
+AiChatService::~AiChatService() { *alive_ = false; }
+
+bool AiChatService::isSafeChatName(std::string_view name) {
+  if (name.empty() || name == "." || name == ".." || name.front() == '.')
+    return false;
+  if (name.find("..") != std::string_view::npos)
+    return false;
+  for (char c : name) {
+    if (c == '/' || c == '\\' || c == '\0')
+      return false;
+  }
+  return true;
+}
 
 void AiChatService::init(const BarConfig &cfg) {
   std::string base = stateDir() + "/quickshell/user/ai";
@@ -127,7 +191,10 @@ std::string AiChatService::apiKeyForModel(const AiModelInfo &m) const {
     if (it != apiKeys_.end() && !it->second.empty())
       return it->second;
     std::string envName = m.keyId;
-    std::transform(envName.begin(), envName.end(), envName.begin(), ::toupper);
+    std::transform(envName.begin(), envName.end(), envName.begin(),
+                   [](unsigned char c) {
+                     return static_cast<char>(std::toupper(c));
+                   });
     envName += "_API_KEY";
     if (const char *ev = std::getenv(envName.c_str()); ev && *ev)
       return ev;
@@ -167,9 +234,22 @@ void AiChatService::saveKeys() {
     json j = json::object();
     for (const auto &[k, v] : apiKeys_)
       j[k] = v;
-    std::ofstream f(keysPath_);
-    if (f)
+    std::string tmpPath = keysPath_ + ".tmp";
+    {
+      std::ofstream f(tmpPath);
+      if (!f.is_open())
+        return;
       f << j.dump(2);
+      f.flush();
+      if (!f.good()) {
+        f.close();
+        fs::remove(tmpPath, ec);
+        return;
+      }
+    }
+    chmod(tmpPath.c_str(), 0600);
+    fs::rename(tmpPath, keysPath_, ec);
+    chmod(keysPath_.c_str(), 0600);
   } catch (...) {
   }
 }
@@ -458,8 +538,10 @@ void AiChatService::dispatchRequest(int assistantMsgId) {
           {"parts", json::array({{{"text", systemPrompt_}}})}};
     }
     std::string url = m.endpoint + "?key=" + key;
-    cmd = "curl -sS --max-time 60 -H 'Content-Type: application/json' -d " +
-          shellQuote(payload.dump()) + " " + shellQuote(url);
+    cmd = "url = " + curlConfigQuote(url) +
+          "\nheader = \"Content-Type: application/json\"\n"
+          "data-binary = " +
+          curlConfigQuote(payload.dump()) + "\n";
   } else {
     json msgs = json::array();
     if (!systemPrompt_.empty())
@@ -474,90 +556,144 @@ void AiChatService::dispatchRequest(int assistantMsgId) {
         {"messages", msgs},
         {"temperature", temperature_},
     };
-    cmd = "curl -sS --max-time 60 -H 'Content-Type: application/json' "
-          "-H " +
-          shellQuote("Authorization: Bearer " + key) + " -d " +
-          shellQuote(payload.dump()) + " " + shellQuote(m.endpoint);
+    cmd = "url = " + curlConfigQuote(m.endpoint) +
+          "\nheader = \"Content-Type: application/json\"\n";
+    if (!key.empty())
+      cmd += "header = " + curlConfigQuote("Authorization: Bearer " + key) +
+             "\n";
+    cmd += "data-binary = " + curlConfigQuote(payload.dump()) + "\n";
   }
 
   bool isGemini = (m.apiFormat == "gemini");
-  runner_.runShellAsync(cmd, [this, assistantMsgId, isGemini](int code,
-                                                              std::string out) {
-    std::string text;
-    if (code != 0 || out.empty()) {
-      text = "Request failed (exit code " + std::to_string(code) + ").";
-    } else {
-      try {
-        json j = json::parse(out);
-        if (isGemini) {
-          if (j.contains("candidates") && !j["candidates"].empty()) {
-            const auto &parts = j["candidates"][0]["content"]["parts"];
-            for (const auto &p : parts) {
-              if (p.contains("text"))
-                text += p["text"].get<std::string>();
-            }
-          } else if (j.contains("error") && j["error"].contains("message")) {
-            text = "API error: " + j["error"]["message"].get<std::string>();
-          }
-          if (j.contains("usageMetadata")) {
-            const auto &u = j["usageMetadata"];
-            tokens_.input = u.value("promptTokenCount", tokens_.input);
-            tokens_.output = u.value("candidatesTokenCount", tokens_.output);
-            tokens_.total = u.value("totalTokenCount", tokens_.input + tokens_.output);
-          }
+  auto alive = alive_;
+  runner_.runAsyncWithStdin(
+      {"curl", "-sS", "--max-time", "60", "-K", "-"}, std::move(cmd),
+      [this, alive, assistantMsgId, isGemini](int code, std::string out) {
+        if (!*alive)
+          return;
+        std::string text;
+        if (code != 0 || out.empty()) {
+          text = "Request failed (exit code " + std::to_string(code) + ").";
         } else {
-          if (j.contains("choices") && !j["choices"].empty()) {
-            text = j["choices"][0]["message"].value("content", "");
-          } else if (j.contains("error") && j["error"].contains("message")) {
-            text = "API error: " + j["error"]["message"].get<std::string>();
-          }
-          if (j.contains("usage")) {
-            const auto &u = j["usage"];
-            tokens_.input = u.value("prompt_tokens", tokens_.input);
-            tokens_.output = u.value("completion_tokens", tokens_.output);
-            tokens_.total = u.value("total_tokens", tokens_.input + tokens_.output);
+          try {
+            json j = json::parse(out);
+            if (isGemini) {
+              if (j.contains("candidates") && j["candidates"].is_array() &&
+                  !j["candidates"].empty() && j["candidates"][0].is_object()) {
+                const auto &cand0 = j["candidates"][0];
+                if (cand0.contains("content") && cand0["content"].is_object() &&
+                    cand0["content"].contains("parts") &&
+                    cand0["content"]["parts"].is_array()) {
+                  for (const auto &p : cand0["content"]["parts"]) {
+                    text += jsonStrOr(p, "text");
+                  }
+                } else {
+                  std::string reason = jsonStrOr(cand0, "finishReason");
+                  if (!reason.empty())
+                    text = "Blocked by safety/filter (" + reason + ").";
+                }
+              } else if (j.contains("error") && j["error"].is_object()) {
+                std::string msg = jsonStrOr(j["error"], "message");
+                if (!msg.empty())
+                  text = "API error: " + msg;
+              }
+              if (j.contains("usageMetadata") &&
+                  j["usageMetadata"].is_object()) {
+                const auto &u = j["usageMetadata"];
+                tokens_.input = jsonIntOr(u, "promptTokenCount", tokens_.input);
+                tokens_.output =
+                    jsonIntOr(u, "candidatesTokenCount", tokens_.output);
+                tokens_.total = jsonIntOr(u, "totalTokenCount",
+                                          tokens_.input + tokens_.output);
+              }
+            } else {
+              if (j.contains("choices") && j["choices"].is_array() &&
+                  !j["choices"].empty() && j["choices"][0].is_object() &&
+                  j["choices"][0].contains("message") &&
+                  j["choices"][0]["message"].is_object()) {
+                text = jsonStrOr(j["choices"][0]["message"], "content");
+              } else if (j.contains("error") && j["error"].is_object()) {
+                std::string msg = jsonStrOr(j["error"], "message");
+                if (!msg.empty())
+                  text = "API error: " + msg;
+              }
+              if (j.contains("usage") && j["usage"].is_object()) {
+                const auto &u = j["usage"];
+                tokens_.input = jsonIntOr(u, "prompt_tokens", tokens_.input);
+                tokens_.output =
+                    jsonIntOr(u, "completion_tokens", tokens_.output);
+                tokens_.total =
+                    jsonIntOr(u, "total_tokens", tokens_.input + tokens_.output);
+              }
+            }
+          } catch (...) {
+            text = "Failed to parse response.";
           }
         }
-      } catch (...) {
-        text = "Failed to parse response.";
-      }
-    }
-    if (text.empty())
-      text = "(empty response)";
-    for (auto &e : messages_) {
-      if (e.id == assistantMsgId) {
-        e.content = text;
-        e.done = true;
-        break;
-      }
-    }
-    if (onAssistantReply)
-      onAssistantReply();
-    notify();
-  });
+        if (text.empty())
+          text = "(empty response)";
+        for (auto &e : messages_) {
+          if (e.id == assistantMsgId) {
+            e.content = text;
+            e.done = true;
+            break;
+          }
+        }
+        if (onAssistantReply)
+          onAssistantReply();
+        notify();
+      });
 }
 
 void AiChatService::saveChat(const std::string &name) {
+  if (!isSafeChatName(name)) {
+    addMessage("Invalid chat name.", "interface");
+    return;
+  }
   std::string path = chatsDir_ + "/" + name + ".json";
+  std::string tmpPath = path + ".tmp";
   try {
+    std::error_code ec;
+    fs::create_directories(chatsDir_, ec);
     json arr = json::array();
     for (const auto &e : messages_) {
       arr.push_back({{"role", e.role},
                      {"model", e.modelId},
                      {"content", e.content}});
     }
-    std::ofstream f(path);
-    if (f) {
+    {
+      std::ofstream f(tmpPath);
+      if (!f.is_open()) {
+        addMessage("Failed to save chat.", "interface");
+        return;
+      }
       f << arr.dump(2);
-      refreshSavedChats();
-      addMessage("Saved chat to `" + name + "`.", "interface");
+      f.flush();
+      if (!f.good()) {
+        f.close();
+        fs::remove(tmpPath, ec);
+        addMessage("Failed to save chat.", "interface");
+        return;
+      }
     }
+    fs::rename(tmpPath, path, ec);
+    if (ec) {
+      fs::remove(tmpPath, ec);
+      addMessage("Failed to save chat.", "interface");
+      return;
+    }
+    refreshSavedChats();
+    addMessage("Saved chat to `" + name + "`.", "interface");
   } catch (...) {
     addMessage("Failed to save chat.", "interface");
   }
 }
 
 void AiChatService::loadChat(const std::string &name) {
+  if (!isSafeChatName(name)) {
+    addMessage("Invalid chat name.", "interface");
+    return;
+  }
   std::string path = chatsDir_ + "/" + name + ".json";
   std::ifstream f(path);
   if (!f) {
@@ -569,11 +705,13 @@ void AiChatService::loadChat(const std::string &name) {
     if (arr.is_array()) {
       messages_.clear();
       for (const auto &item : arr) {
+        if (!item.is_object())
+          continue;
         AiMessageEntry e;
         e.id = nextMsgId_++;
-        e.role = item.value("role", "user");
-        e.modelId = item.value("model", currentModelId_);
-        e.content = item.value("content", "");
+        e.role = jsonStrOr(item, "role", "user");
+        e.modelId = jsonStrOr(item, "model", currentModelId_);
+        e.content = jsonStrOr(item, "content");
         e.done = true;
         messages_.push_back(std::move(e));
       }

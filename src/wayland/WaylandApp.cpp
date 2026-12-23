@@ -911,8 +911,6 @@ void WaylandApp::destroyShmSlot(ShmSlot &slot) {
   slot.height = 0;
   slot.stride = 0;
   slot.busy = false;
-  slot.dirtyX = slot.dirtyY = slot.dirtyW = slot.dirtyH = 0;
-  slot.hasDirtyRect = false;
 }
 
 bool WaylandApp::init() {
@@ -1073,7 +1071,9 @@ void WaylandApp::flushDirtySurfaces() {
   // Snapshot vector in case rendering mutates surface registration
   auto list = surfaces_;
   for (auto *s : list) {
-    if (s && s->configured_ && s->dirty_ && !s->framePending_) {
+    if (!s || std::find(surfaces_.begin(), surfaces_.end(), s) == surfaces_.end())
+      continue;
+    if (s->configured_ && s->dirty_ && !s->framePending_) {
       s->drawFrame();
     }
   }
