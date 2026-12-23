@@ -1,21 +1,33 @@
 # logical-bar
 
-Чистая C++20 реализация верхней панели (`modules/ii/bar`) и выезжающих боковых панелей (`modules/ii/sidebarLeft`, `modules/ii/sidebarRight`) из `/home/fb24m/.config/quickshell/ii` на стеке `logical-ai` (Wayland + `wlr-layer-shell-unstable-v1`, Cairo + PangoCairo, `logical-ui`).
+A pure C++20 desktop shell suite for Linux (Hyprland / Wayland), implementing a customizable panel, sliding left and right sidebars, popups, media controls, and OSD indicators on top of `wlr-layer-shell-unstable-v1`, Cairo/PangoCairo, and `logical-ui`.
 
-## Архитектура (единый пакет)
+## Features
 
-Верхняя панель и обе боковые панели объединены в один пакет `logical-bar` (статическая библиотека `logical_bar_core` + бинарник `logical-bar` + тесты `logical-bar-tests`) с чётким разделением модулей:
+- **Panel (`bar`)** — Top or bottom placement in **Hug**, **Float**, **Plain**, or **Borderless** style, with configurable widget zones (`bar.layout`), auto-hide, transparency, and light/dark Material 3 theming.
+  - Widgets: `sidebarLeft`, `activeWindow`, `resources`, `media`, `workspaces`, `clock`, `utilButtons`, `battery`, `weather`, `tray` (drag-and-drop & overflow), `recording`, `sidebarRight`, and `spacer`.
+- **Media Controls (`mediaControls`)** — Up to 3 active MPRIS players, cover-art adaptive colors with blurred backdrop, live wave visualizer, and draggable wavy seek bar.
+- **On-Screen Display (`osd`)** — Floating capsule anchored 8 px from the panel for volume, brightness, and gamma.
+- **Right Sidebar (`sidebarRight`)** — System row, brightness/gamma/volume/mic sliders, Android/Classic Quick Tiles (drag-and-drop edit mode + custom JSON tile manifests in `tiles.d/`), built-in dialogs (Wi-Fi, Bluetooth, Volume, Night Light, KDE Connect), grouped notifications, and a collapsible bottom section (Calendar, To Do, Pomodoro/Stopwatch).
+- **Left Sidebar (`sidebarLeft`)** — Dockable or detachable window (`460 ↔ 750 px`) with **Intelligence** (AI chat with `/` commands, collapsible `<think>` blocks, Markdown + LaTeX rendering), **Translator**, and optional **Anime** tab.
 
-- `src/bar/` — верхняя панель (`BarWindow`, `BarWindowRender`), попапы (`BarPopups`) и общие сервисы (`BarState`).
-- `src/sidebar_right/` — правая боковая панель (`SidebarRight`, `SidebarRightRender`): `SystemButtonRow`, `QuickSliders`, `AndroidQuickPanel` (с `editMode`) и `ClassicQuickPanel`, список уведомлений, нижний `BottomWidgetGroup` (Календарь, To Do с FAB и модалкой, Pomodoro + Секундомер) и модальные диалоги (`WifiDialog`, `BluetoothDialog`, `VolumeDialog`, `NightLightDialog`, `KdeConnectDialog`).
-- `src/sidebar_left/` — левая боковая панель (`SidebarLeft`, `SidebarLeftRender`): прикрепляемая `LayerSurface` (460 / 750px, pin) и открепляемое `XdgWindow`; вкладки `Intelligence` (AI-чат с `/`-командами, автодополнением, `<think>`-блоком и кэшированным `lui::MarkdownDoc` + LaTeX), `Translator` (на базе `trans`) и опциональная заглушка `Anime`.
-- `src/services/` — общие фоновые сервисы (Hyprland, Audio/`wpctl`, Brightness/`hyprsunset`, Network/`nmcli`, Bluetooth, Battery, MPRIS, Weather, SysTray/DBusMenu, Notifications, Todo, Recording, Resources, SystemInfo, Timers, QuickToggles, AiChat, Translator, IconTheme, DesktopEntries).
-- `src/ui/` — кастомные примитивы (`BarPrimitives`) и контроллер ввода (`TextFieldController`) поверх `logical-ui`.
-- `src/core/` и `src/wayland/` — конфиг с inotify (`~/.config/illogical-impulse/config.json`, `colors.json`), IPC-сокет и Wayland-слой с `hyprland-focus-grab-v1`.
+## Architecture
 
-Причина объединения в один пакет: прямое переключение боковых панелей из бара, общая логика `autoHide` с учётом `sidebarLeftOpen || sidebarRightOpen`, общий `hyprland-focus-grab-v1` (постоянная панель + dismissible-поверхности на одном `wl_display`) и общие сервисы.
+Everything is packaged into a single target set (`logical_bar_core` static library, `logical-bar` binary, `logical-bar-tests`) so the bar and sidebars share `autoHide`, `hyprland-focus-grab-v1`, and background services:
 
-## Сборка и тесты
+| Path | Responsibility |
+|---|---|
+| `src/bar/` | Panel window, rendering, popups, shared `BarState` |
+| `src/sidebar_right/` | Quick panel, sliders, notifications, dialogs, calendar/todo/timer |
+| `src/sidebar_left/` | AI chat, translator, dockable/detachable surface |
+| `src/media/`, `src/osd/` | Media controls popup and OSD indicator |
+| `src/services/` | Hyprland, Audio, Brightness, Network, Bluetooth, Battery, MPRIS, Weather, SysTray, Notifications, AI, Translator, etc. |
+| `src/ui/` | Custom widgets/primitives (`BarPrimitives`) and `TextFieldController` over `logical-ui` |
+| `src/core/`, `src/wayland/` | Config watching (`inotify`), IPC socket, Wayland layer shell & focus grab |
+
+## Build & Test
+
+Requires a C++20 compiler, CMake, Ninja, Cairo, PangoCairo, and `logical-ui`.
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -23,26 +35,25 @@ cmake --build build
 ctest --test-dir build --output-on-failure -V
 ```
 
-Скриншотные снапшоты генерируются в `build/snapshots/` (бар в режимах Hug/Float/Borderless/Bottom/Light/Shortened/HellaShortened, 6 попапов, 7 состояний правой панели и 4 состояния левой панели).
+Screenshot snapshots are written to build/snapshots/.
 
-## Запуск и IPC
-
-```bash
-logical-bar --help
+Usage & IPC
 logical-bar --daemon
-
-logical-bar --ipc "bar toggle"
-logical-bar --ipc "sidebarLeft toggle"
-logical-bar --ipc "sidebarLeft detach"
-logical-bar --ipc "sidebarRight toggle"
 logical-bar --quit
-```
+Command	Action
+logical-bar --ipc "bar toggle|open|close"	Control the main panel
+logical-bar --ipc "sidebarLeft toggle|open|close|detach"	Control or detach the left sidebar
+logical-bar --ipc "sidebarRight toggle|open|close"	Control the right sidebar
+logical-bar --ipc "mediaControls toggle|open|close"	Control the media player popup
+logical-bar --ipc "osd volume|brightness|gamma|hide"	Show or hide the OSD
+logical-bar --ipc "reload"	Reload config, theme, and tile manifests
+Keybindings
+Right Sidebar: Esc (dismiss/close), Ctrl+PageUp/PageDown (switch bottom tabs), N (new To Do item), Space/S (start/pause timer), R (reset), L (lap).
+Left Sidebar: Esc (dismiss/close), Ctrl+O (toggle width), Ctrl+P (pin exclusiveZone), Ctrl+D (detach/attach), Ctrl+Shift+O (clear chat), Ctrl+PageUp/PageDown (switch tabs), Tab/↑/↓ (autocomplete / commands), Enter/Shift+Enter (send/newline).
+Configuration
+/etc/logical-bar/config.json & /etc/logical-bar/tiles.d/*.json — system defaults
+~/.config/illogical-impulse/config.json — primary user config
+~/.config/logical-bar/config.json & ~/.config/logical-bar/tiles.d/*.json — user overrides and custom quick tiles
+~/.local/state/quickshell/user/generated/colors.json — generated color scheme
 
-## Горячие клавиши
-
-- **Правая панель:** `Esc` (закрыть диалог / модалку / панель), `Ctrl+PageUp`/`PageDown` (вкладки нижнего виджета), `N` (новая задача в To Do), `Space`/`S` (старт/пауза таймера или секундомера), `R` (сброс), `L` (круг в секундомере).
-- **Левая панель:** `Esc` (закрыть выбор языка / открепить файл / закрыть панель), `Ctrl+O` (ширина 460↔750px), `Ctrl+P` (закрепить `exclusiveZone`), `Ctrl+D` (открепить в отдельное окно), `Ctrl+Shift+O` (очистить чат), `Ctrl+PageUp`/`PageDown` (вкладки), `Tab`/`Up`/`Down` (автодополнение `/`-команд), `Enter` / `Shift+Enter` (отправка / перенос строки).
-
-## Проблемы и недостающие компоненты `logical-ui`
-
-Подробный отчёт приведён в [API_TODO.md](file:///home/fb24m/Project/all_the_logical/logical-bar/API_TODO.md).
+See API_TODO.md for known logical-ui limitations and custom workarounds.
