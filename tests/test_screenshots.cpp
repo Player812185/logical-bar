@@ -4,9 +4,12 @@
 #include "core/Types.hpp"
 #include "media/MediaControls.hpp"
 #include "osd/OnScreenDisplay.hpp"
+#include "services/AiChatService.hpp"
+#include "services/ProcessRunner.hpp"
 #include "sidebar_left/SidebarLeftRender.hpp"
 #include "sidebar_right/SidebarRightRender.hpp"
 #include "ui/BarPrimitives.hpp"
+#include "ui/TextFieldController.hpp"
 
 #include <algorithm>
 #include <array>
@@ -32,8 +35,11 @@ namespace fs = std::filesystem;
 
 namespace {
 
-const std::string kSnapDir =
-    "/home/fb24m/Project/all_the_logical/logical-bar/build/snapshots";
+#ifndef LOGICAL_BAR_SNAPSHOT_DIR
+#define LOGICAL_BAR_SNAPSHOT_DIR "build/snapshots"
+#endif
+
+const std::string kSnapDir = LOGICAL_BAR_SNAPSHOT_DIR;
 
 void applyUserColorsToAppearance(lbar::AppearancePalette &ap, bool dark) {
   ap.applyBaselineScheme(dark);
@@ -450,6 +456,43 @@ void testCoreHelpers() {
     auto ov = tray.unpinnedItems({yaId}, true, true, {chId, tgId, yaId});
     CHECK(ov.size() == 1 && ov[0]->id == yaId);
   }
+  {
+    CHECK(!lbar::AiChatService::isSafeChatName(""));
+    CHECK(!lbar::AiChatService::isSafeChatName("."));
+    CHECK(!lbar::AiChatService::isSafeChatName(".."));
+    CHECK(!lbar::AiChatService::isSafeChatName("../secret"));
+    CHECK(!lbar::AiChatService::isSafeChatName("a/b"));
+    CHECK(!lbar::AiChatService::isSafeChatName("a\\b"));
+    CHECK(!lbar::AiChatService::isSafeChatName(".hidden"));
+    CHECK(lbar::AiChatService::isSafeChatName("work_chat-1"));
+  }
+  {
+    std::string largePayload(110000, 'X');
+    largePayload += "\nEND";
+    int code = -1;
+    std::string echoed =
+        lbar::ProcessRunner::runSyncWithStdin({"cat"}, largePayload, &code);
+    CHECK(code == 0);
+    CHECK(echoed == largePayload);
+  }
+  {
+    lbar::ui::TextFieldController tf;
+    tf.setText("hello\nworld", true);
+    tf.moveHome(false, 10);
+    CHECK(tf.cursor() == 6);
+    tf.moveEnd(false, 20);
+    CHECK(tf.cursor() == 11);
+    tf.moveLeft(false, false, 30);
+    tf.moveLeft(false, false, 31);
+    tf.moveLeft(false, false, 32);
+    tf.moveLeft(false, false, 33);
+    tf.moveLeft(false, false, 34);
+    tf.moveLeft(false, false, 35); // index 5 ('\n')
+    tf.moveHome(false, 40);
+    CHECK(tf.cursor() == 0);
+    tf.moveEnd(false, 50);
+    CHECK(tf.cursor() == 5);
+  }
   std::cout << "[PASS] testCoreHelpers\n";
 }
 
@@ -559,43 +602,6 @@ void testBarSnapshotsAndRefCompare() {
           lbar::bar::BarHitKind::None);
 
     saveSurface(surf, "bar_hug_3440.png");
-
-    // Quantitative check against live ref_bar.png if present
-    const std::string refPath =
-        "/home/fb24m/.gemini/antigravity-cli/brain/efabb1f8-5bd4-4874-89d2-55b17ef7517a/scratch/ref_bar.png";
-    if (fs::exists(refPath)) {
-      cairo_surface_t *ref =
-          cairo_image_surface_create_from_png(refPath.c_str());
-      if (cairo_surface_status(ref) == CAIRO_STATUS_SUCCESS &&
-          cairo_image_surface_get_width(ref) == 3440 &&
-          cairo_image_surface_get_height(ref) >= 63) {
-        cairo_surface_flush(surf);
-        cairo_surface_flush(ref);
-        int s1 = cairo_image_surface_get_stride(surf);
-        int s2 = cairo_image_surface_get_stride(ref);
-        const auto *d1 = cairo_image_surface_get_data(surf);
-        const auto *d2 = cairo_image_surface_get_data(ref);
-        double absSum = 0.0;
-        size_t count = 0;
-        for (int y = 0; y < 40; ++y) {
-          const auto *r1 = reinterpret_cast<const uint32_t *>(d1 + y * s1);
-          const auto *r2 = reinterpret_cast<const uint32_t *>(d2 + y * s2);
-          for (int x = 0; x < 3440; ++x) {
-            int dr = std::abs(int((r1[x] >> 16) & 0xFF) -
-                              int((r2[x] >> 16) & 0xFF));
-            int dg = std::abs(int((r1[x] >> 8) & 0xFF) -
-                              int((r2[x] >> 8) & 0xFF));
-            int db = std::abs(int(r1[x] & 0xFF) - int(r2[x] & 0xFF));
-            absSum += (dr + dg + db) / 3.0;
-            ++count;
-          }
-        }
-        double mae = absSum / static_cast<double>(count);
-        std::cout << "[INFO] Mean absolute RGB error vs ref_bar.png (top 40px): "
-                  << mae << "\n";
-      }
-      cairo_surface_destroy(ref);
-    }
     cairo_surface_destroy(surf);
   }
 
@@ -968,9 +974,10 @@ void testSidebarRightSnapshots() {
   svc.notifications.setSnapshotState(
       {
           {1, "Telegram", "org.telegram.desktop-symbolic", "Alex",
-           "Sent you the new screenshot tests for logical-bar!", "Normal", 0, {}},
+           "Sent you the new screenshot tests for logical-bar!", "Normal", 0,
+           {}, ""},
           {2, "System", "", "Battery Saver",
-           "Switched to balanced power profile.", "Low", 0, {}},
+           "Switched to balanced power profile.", "Low", 0, {}, ""},
       },
       2, false);
 
@@ -1123,12 +1130,12 @@ void testSidebarRightSnapshots() {
              "Sent you the new screenshot tests for logical-bar! Check out the "
              "container transform and wavy progress bar.",
              "Normal", 0,
-             {{"reply", "Reply"}, {"mark-read", "Mark read"}}},
+             {{"reply", "Reply"}, {"mark-read", "Mark read"}}, ""},
             {2, "Telegram", "org.telegram.desktop-symbolic", "Anna",
              "Also added drag-and-drop quick tiles reordering.", "Normal", 0,
-             {}},
+             {}, ""},
             {3, "System", "", "Battery Saver",
-             "Switched to balanced power profile.", "Low", 0, {}},
+             "Switched to balanced power profile.", "Low", 0, {}, ""},
         },
         3, true);
     lbar::sr::SidebarRightViewState vs;
@@ -1590,22 +1597,7 @@ void testClockFontAndMidAnimations() {
             << totClockW << " (time=" << tw << ", sep=" << bw << ", date=" << dw
             << ")\n";
 
-  // Sample Qt row background from uploaded_media_2_1797715719625.png if present
-  const std::string qtPath =
-      "/home/fb24m/.gemini/antigravity-cli/brain/efabb1f8-5bd4-4874-89d2-55b17ef7517a/.user_uploaded/uploaded_media_2_1797715719625.png";
   lbar::Color bg = ap.colors.colLayer1;
-  cairo_surface_t *qtSurf = nullptr;
-  if (fs::exists(qtPath)) {
-    qtSurf = cairo_image_surface_create_from_png(qtPath.c_str());
-    if (cairo_surface_status(qtSurf) == CAIRO_STATUS_SUCCESS) {
-      uint32_t p = samplePx(qtSurf, 4, 18);
-      bg = lbar::Color{((p >> 16) & 0xFF) / 255.0, ((p >> 8) & 0xFF) / 255.0,
-                       (p & 0xFF) / 255.0, 1.0};
-    } else {
-      cairo_surface_destroy(qtSurf);
-      qtSurf = nullptr;
-    }
-  }
   lui::setColor(tcr, bg);
   cairo_paint(tcr);
   double sx = (220.0 - totClockW) * 0.5;
@@ -1655,59 +1647,6 @@ void testClockFontAndMidAnimations() {
   std::cout << "[INFO] Ours clock inked bbox: w=" << ourW << " h=" << ourH
             << " x=[" << ourBox[0] << ".." << ourBox[1] << "] y=[" << ourBox[2]
             << ".." << ourBox[3] << "]\n";
-
-  if (qtSurf) {
-    int qw = cairo_image_surface_get_width(qtSurf);
-    auto qtBox = measureBbox(qtSurf, 0, qw, 0, 38);
-    int qtW = qtBox[1] - qtBox[0] + 1;
-    int qtH = qtBox[3] - qtBox[2] + 1;
-    std::cout << "[INFO] Qt clock inked bbox:   w=" << qtW << " h=" << qtH
-              << " x=[" << qtBox[0] << ".." << qtBox[1] << "] y=[" << qtBox[2]
-              << ".." << qtBox[3] << "]\n";
-
-    // Write 3x zoomed stacked comparison crop: Top = Qt, Bottom = Ours
-    int scale = 3;
-    int ow = 220, oh = 82;
-    auto *cmp = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, ow * scale,
-                                           oh * scale);
-    cairo_t *ccr = cairo_create(cmp);
-    cairo_scale(ccr, scale, scale);
-    lui::setColor(ccr, bg);
-    cairo_paint(ccr);
-
-    cairo_save(ccr);
-    cairo_rectangle(ccr, 0, 0, ow, 40);
-    cairo_clip(ccr);
-    cairo_pattern_t *pq = cairo_pattern_create_for_surface(qtSurf);
-    cairo_pattern_set_filter(pq, CAIRO_FILTER_NEAREST);
-    cairo_translate(ccr, (ow - qw) * 0.5, 0.0);
-    cairo_set_source(ccr, pq);
-    cairo_paint(ccr);
-    cairo_pattern_destroy(pq);
-    cairo_restore(ccr);
-
-    cairo_set_source_rgba(ccr, 1.0, 1.0, 1.0, 0.16);
-    cairo_rectangle(ccr, 0, 40, ow, 2);
-    cairo_fill(ccr);
-
-    cairo_save(ccr);
-    cairo_rectangle(ccr, 0, 42, ow, 40);
-    cairo_clip(ccr);
-    cairo_pattern_t *po = cairo_pattern_create_for_surface(tmp);
-    cairo_pattern_set_filter(po, CAIRO_FILTER_NEAREST);
-    cairo_translate(ccr, 0.0, 42.0);
-    cairo_set_source(ccr, po);
-    cairo_paint(ccr);
-    cairo_pattern_destroy(po);
-    cairo_restore(ccr);
-
-    cairo_destroy(ccr);
-    const std::string cmpPath =
-        "/home/fb24m/.gemini/antigravity-cli/brain/efabb1f8-5bd4-4874-89d2-55b17ef7517a/scratch/qt_vs_ours_clock.png";
-    cairo_surface_write_to_png(cmp, cmpPath.c_str());
-    cairo_surface_destroy(cmp);
-    cairo_surface_destroy(qtSurf);
-  }
   cairo_surface_destroy(tmp);
 
   CHECK(std::abs(totClockW - 122.0) <= 3.0);

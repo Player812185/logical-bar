@@ -10,7 +10,6 @@ include(CTest)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
-pkg_check_modules(WAYLAND_CURSOR REQUIRED IMPORTED_TARGET wayland-cursor)
 pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_check_modules(LIBSYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
 pkg_check_modules(LIBRSVG REQUIRED IMPORTED_TARGET librsvg-2.0)
@@ -119,7 +118,6 @@ target_compile_options(logical_bar_core PRIVATE
 target_link_libraries(logical_bar_core PUBLIC
     logical-ui::logical-ui
     PkgConfig::WAYLAND_CLIENT
-    PkgConfig::WAYLAND_CURSOR
     PkgConfig::XKBCOMMON
     PkgConfig::LIBSYSTEMD
     PkgConfig::LIBRSVG
@@ -144,6 +142,9 @@ target_link_libraries(logical-bar PRIVATE
 if(BUILD_TESTING)
     add_executable(logical-bar-tests
         tests/test_screenshots.cpp
+    )
+    target_compile_definitions(logical-bar-tests PRIVATE
+        LOGICAL_BAR_SNAPSHOT_DIR="${CMAKE_CURRENT_BINARY_DIR}/snapshots"
     )
     target_compile_options(logical-bar-tests PRIVATE
         -Wall -Wextra -Wno-unused-parameter -O2

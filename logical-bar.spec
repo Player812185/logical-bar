@@ -15,7 +15,6 @@ BuildRequires:  pkgconfig
 BuildRequires:  wayland-devel
 BuildRequires:  pkgconfig(logical-ui) >= 1.0
 BuildRequires:  pkgconfig(wayland-client)
-BuildRequires:  pkgconfig(wayland-cursor)
 BuildRequires:  pkgconfig(xkbcommon)
 BuildRequires:  pkgconfig(libsystemd)
 BuildRequires:  pkgconfig(librsvg-2.0)
