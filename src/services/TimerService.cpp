@@ -10,7 +10,7 @@ namespace lbar {
 void TimerService::configure(int focusSec, int breakSec, int longBreakSec,
                              int cyclesBeforeLong) {
   state_.focusTime = std::max(60, focusSec);
-  state_.breakTime = std::max(60, breakSec);
+  state_.breakTime = std::max(30, breakSec);
   state_.longBreakTime = std::max(60, longBreakSec);
   state_.cyclesBeforeLongBreak = std::max(1, cyclesBeforeLong);
   if (!state_.pomodoroRunning && !state_.pomodoroBreak &&
@@ -87,9 +87,11 @@ uint64_t TimerService::nextWakeupMs(uint64_t nowMs) const {
     m = std::min<uint64_t>(m, 16);
   }
   if (state_.pomodoroRunning) {
-    uint64_t rem = (nextPomodoroTickMs_ > nowMs)
-                       ? (nextPomodoroTickMs_ - nowMs)
-                       : 1000;
+    uint64_t rem = (nextPomodoroTickMs_ == 0)
+                       ? 1000
+                       : ((nextPomodoroTickMs_ > nowMs)
+                              ? (nextPomodoroTickMs_ - nowMs)
+                              : 0);
     m = std::min(m, rem);
   }
   return m;

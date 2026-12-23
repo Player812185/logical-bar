@@ -3,16 +3,39 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <fcntl.h>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <sstream>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
 namespace lbar {
 
+namespace {
+bool readSysfsDouble(const std::string &path, double &outVal) {
+  int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    return false;
+  char buf[64];
+  ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
+  ::close(fd);
+  if (n <= 0)
+    return false;
+  buf[n] = '\0';
+  char *endPtr = nullptr;
+  double v = std::strtod(buf, &endPtr);
+  if (endPtr == buf)
+    return false;
+  outVal = v;
+  return true;
+}
+} // namespace
+
 BrightnessService::BrightnessService(ProcessRunner &runner) : runner_(runner) {}
+BrightnessService::~BrightnessService() { *alive_ = false; }
 
 void BrightnessService::init() {
   detectSysfsBacklight();
@@ -53,12 +76,9 @@ void BrightnessService::detectSysfsBacklight() {
 void BrightnessService::readSysfsBrightness(bool allowOsd) {
   if (sysfsActualPath_.empty() || sysfsMaxPath_.empty())
     return;
-  std::ifstream fa(sysfsActualPath_);
-  std::ifstream fm(sysfsMaxPath_);
-  if (!fa.is_open() || !fm.is_open())
-    return;
   double cur = 0.0, mx = 0.0;
-  if (!(fa >> cur) || !(fm >> mx) || mx <= 0.0)
+  if (!readSysfsDouble(sysfsActualPath_, cur) ||
+      !readSysfsDouble(sysfsMaxPath_, mx) || mx <= 0.0)
     return;
   double norm = std::clamp(cur / mx, 0.0, 1.0);
   bool changed = !state_.available || std::abs(norm - state_.brightness) > 0.004;
@@ -84,9 +104,12 @@ void BrightnessService::detectDdcMonitor() {
   if (ddcDetectRunning_)
     return;
   ddcDetectRunning_ = true;
-  runner_.runShellAsync(
-      "ddcutil detect --brief 2>/dev/null",
-      [this](int code, std::string out) {
+  auto alive = alive_;
+  runner_.runAsync(
+      {"ddcutil", "detect", "--brief"},
+      [this, alive](int code, std::string out) {
+        if (!*alive)
+          return;
         ddcDetectRunning_ = false;
         if (code != 0 || out.empty())
           return;
@@ -126,10 +149,12 @@ void BrightnessService::refreshDdcBrightness(bool allowOsd) {
   if (state_.ddcBus.empty() || ddcReadRunning_)
     return;
   ddcReadRunning_ = true;
-  std::string cmd = "ddcutil -b " + shellQuote(state_.ddcBus) +
-                    " getvcp 10 --brief 2>/dev/null";
-  runner_.runShellAsync(cmd, [this, allowOsd](int code, std::string out) {
-    ddcReadRunning_ = false;
+  auto alive = alive_;
+  runner_.runAsync({"ddcutil", "-b", state_.ddcBus, "getvcp", "10", "--brief"},
+                   [this, alive, allowOsd](int code, std::string out) {
+                     if (!*alive)
+                       return;
+                     ddcReadRunning_ = false;
     if (code != 0 || out.empty())
       return;
     // Expected: "VCP 10 C <current> <max>"
@@ -178,10 +203,11 @@ void BrightnessService::refresh() {
     refreshDdcBrightness(initialized_);
     return;
   }
+  auto alive = alive_;
   runner_.runShellAsync(
       "brightnessctl --class backlight g 2>/dev/null; echo '---'; brightnessctl --class backlight m 2>/dev/null",
-      [this](int code, std::string out) {
-        if (code != 0)
+      [this, alive](int code, std::string out) {
+        if (!*alive || code != 0)
           return;
         size_t sep = out.find("---");
         if (sep == std::string::npos)

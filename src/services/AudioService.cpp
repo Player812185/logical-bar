@@ -4,12 +4,42 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <sstream>
 
 namespace lbar {
 
+namespace {
+bool deviceListsEqual(const std::vector<AudioDeviceInfo> &a,
+                      const std::vector<AudioDeviceInfo> &b) {
+  if (a.size() != b.size())
+    return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (a[i].id != b[i].id || a[i].name != b[i].name ||
+        a[i].muted != b[i].muted || a[i].isDefault != b[i].isDefault ||
+        a[i].isStream != b[i].isStream ||
+        std::abs(a[i].volume - b[i].volume) > 1e-4) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool audioStatesEqual(const AudioState &a, const AudioState &b) {
+  return a.ready == b.ready && a.sinkMuted == b.sinkMuted &&
+         a.sourceMuted == b.sourceMuted &&
+         std::abs(a.sinkVolume - b.sinkVolume) <= 1e-4 &&
+         std::abs(a.sourceVolume - b.sourceVolume) <= 1e-4 &&
+         deviceListsEqual(a.sinks, b.sinks) &&
+         deviceListsEqual(a.sources, b.sources) &&
+         deviceListsEqual(a.sinkStreams, b.sinkStreams) &&
+         deviceListsEqual(a.sourceStreams, b.sourceStreams);
+}
+} // namespace
+
 AudioService::AudioService(ProcessRunner &runner) : runner_(runner) {}
+AudioService::~AudioService() { *alive_ = false; }
 
 void AudioService::init() {
   refresh();
@@ -82,8 +112,14 @@ void AudioService::parseStatus(const std::string &out) {
     }
     if (idPart.empty())
       continue;
+    char *endPtr = nullptr;
+    long parsedId = std::strtol(idPart.c_str(), &endPtr, 10);
+    if (endPtr == idPart.c_str() || parsedId <= 0 ||
+        parsedId > std::numeric_limits<int>::max()) {
+      continue;
+    }
     AudioDeviceInfo dev;
-    dev.id = std::stoi(idPart);
+    dev.id = static_cast<int>(parsedId);
     dev.isDefault = isDef;
     dev.muted = (line.find("MUTED") != std::string::npos);
 
@@ -114,16 +150,20 @@ void AudioService::refresh() {
   if (polling_)
     return;
   polling_ = true;
+  auto alive = alive_;
   runner_.runShellAsync(
       "wpctl get-volume @DEFAULT_AUDIO_SINK@; echo '---';"
       "wpctl get-volume @DEFAULT_AUDIO_SOURCE@; echo '---';"
       "wpctl status 2>/dev/null | sed -n '/^Audio/,/^Video/p'",
-      [this](int, std::string out) {
+      [this, alive](int, std::string out) {
+        if (!*alive)
+          return;
         polling_ = false;
         size_t s1 = out.find("---");
         size_t s2 = (s1 != std::string::npos) ? out.find("---", s1 + 3)
                                               : std::string::npos;
         if (s1 != std::string::npos) {
+          AudioState prevState = state_;
           bool wasReady = state_.ready;
           double prevVol = state_.sinkVolume;
           bool prevMuted = state_.sinkMuted;
@@ -135,7 +175,7 @@ void AudioService::refresh() {
                             state_.sourceVolume, state_.sourceMuted);
             parseStatus(out.substr(s2 + 3));
           }
-          if (onChanged)
+          if (!audioStatesEqual(prevState, state_) && onChanged)
             onChanged();
           if (wasReady &&
               (std::abs(state_.sinkVolume - prevVol) > 0.005 ||

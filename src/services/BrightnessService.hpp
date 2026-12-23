@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 
 namespace lbar {
@@ -22,6 +23,7 @@ struct BrightnessState {
 class BrightnessService {
 public:
   explicit BrightnessService(ProcessRunner &runner);
+  ~BrightnessService();
 
   void init();
   void refresh();
@@ -60,6 +62,7 @@ private:
   int ddcPendingRaw_ = 0;
   bool ddcDetectRunning_ = false;
   bool ddcReadRunning_ = false;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 } // namespace lbar

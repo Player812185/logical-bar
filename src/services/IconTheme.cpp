@@ -202,10 +202,15 @@ cairo_surface_t *IconTheme::loadRawSurface(const std::string &filePath,
   int oy = (targetSize - ph) / 2;
 
   for (int y = 0; y < ph; ++y) {
+    int dy = y + oy;
+    if (dy < 0 || dy >= targetSize)
+      continue;
     const guchar *sr = src + y * rs;
-    uint32_t *dr =
-        reinterpret_cast<uint32_t *>(dstBase + (y + oy) * dstStride) + ox;
+    uint32_t *dr = reinterpret_cast<uint32_t *>(dstBase + dy * dstStride);
     for (int x = 0; x < pw; ++x) {
+      int dx = x + ox;
+      if (dx < 0 || dx >= targetSize)
+        continue;
       uint8_t r = sr[x * nc + 0];
       uint8_t g = sr[x * nc + 1];
       uint8_t b = sr[x * nc + 2];
@@ -213,7 +218,7 @@ cairo_surface_t *IconTheme::loadRawSurface(const std::string &filePath,
       uint32_t pr = (static_cast<uint32_t>(r) * a + 127) / 255;
       uint32_t pg = (static_cast<uint32_t>(g) * a + 127) / 255;
       uint32_t pbv = (static_cast<uint32_t>(b) * a + 127) / 255;
-      dr[x] = (static_cast<uint32_t>(a) << 24) | (pr << 16) | (pg << 8) | pbv;
+      dr[dx] = (static_cast<uint32_t>(a) << 24) | (pr << 16) | (pg << 8) | pbv;
     }
   }
   cairo_surface_mark_dirty(surf);
@@ -236,13 +241,15 @@ cairo_surface_t *IconTheme::getIconSurface(const std::string &nameOrPath,
 cairo_surface_t *IconTheme::getTintedSymbolicAsset(const std::string &name,
                                                    int pixelSize,
                                                    const Color &color) {
-  char keyBuf[256];
-  std::snprintf(keyBuf, sizeof(keyBuf), "sym:%s:%d:%02x%02x%02x%02x",
-                name.c_str(), pixelSize, static_cast<int>(color.r * 255),
+  char colorBuf[16];
+  std::snprintf(colorBuf, sizeof(colorBuf), "%02x%02x%02x%02x",
+                static_cast<int>(color.r * 255),
                 static_cast<int>(color.g * 255),
                 static_cast<int>(color.b * 255),
                 static_cast<int>(color.a * 255));
-  auto it = surfaceCache_.find(keyBuf);
+  std::string key = "sym|" + name + "|" + std::to_string(pixelSize) + "|" +
+                    colorBuf;
+  auto it = surfaceCache_.find(key);
   if (it != surfaceCache_.end())
     return it->second;
 
@@ -250,13 +257,13 @@ cairo_surface_t *IconTheme::getTintedSymbolicAsset(const std::string &name,
   if (path.empty())
     path = resolveIconPath(name);
   if (path.empty()) {
-    surfaceCache_[keyBuf] = nullptr;
+    surfaceCache_[key] = nullptr;
     return nullptr;
   }
 
   cairo_surface_t *raw = loadRawSurface(path, pixelSize);
   if (!raw) {
-    surfaceCache_[keyBuf] = nullptr;
+    surfaceCache_[key] = nullptr;
     return nullptr;
   }
   cairo_surface_t *tinted =
@@ -266,7 +273,7 @@ cairo_surface_t *IconTheme::getTintedSymbolicAsset(const std::string &name,
   cairo_mask_surface(cr, raw, 0, 0);
   cairo_destroy(cr);
   cairo_surface_destroy(raw);
-  surfaceCache_[keyBuf] = tinted;
+  surfaceCache_[key] = tinted;
   return tinted;
 }
 
@@ -332,20 +339,21 @@ cairo_surface_t *IconTheme::makeDesaturatedOverlay(cairo_surface_t *src,
 cairo_surface_t *IconTheme::getWorkspaceIconSurface(
     const std::string &nameOrPath, int pixelSize, const Color &tintColor,
     double colorization) {
-  char keyBuf[256];
-  std::snprintf(keyBuf, sizeof(keyBuf), "ws:%s:%d:%02x%02x%02x:%d",
-                nameOrPath.c_str(), pixelSize,
+  char colorBuf[16];
+  std::snprintf(colorBuf, sizeof(colorBuf), "%02x%02x%02x",
                 static_cast<int>(tintColor.r * 255),
                 static_cast<int>(tintColor.g * 255),
-                static_cast<int>(tintColor.b * 255),
-                static_cast<int>(colorization * 100));
-  auto it = surfaceCache_.find(keyBuf);
+                static_cast<int>(tintColor.b * 255));
+  std::string key = "ws|" + nameOrPath + "|" + std::to_string(pixelSize) + "|" +
+                    colorBuf + "|" +
+                    std::to_string(static_cast<int>(colorization * 100));
+  auto it = surfaceCache_.find(key);
   if (it != surfaceCache_.end())
     return it->second;
 
   cairo_surface_t *raw = getIconSurface(nameOrPath, pixelSize);
   if (!raw) {
-    surfaceCache_[keyBuf] = nullptr;
+    surfaceCache_[key] = nullptr;
     return nullptr;
   }
   cairo_surface_t *tinted =
@@ -363,7 +371,7 @@ cairo_surface_t *IconTheme::getWorkspaceIconSurface(
   cairo_destroy(cr);
   cairo_surface_destroy(tinted);
 
-  surfaceCache_[keyBuf] = out;
+  surfaceCache_[key] = out;
   return out;
 }
 
@@ -395,13 +403,14 @@ cairo_surface_t *IconTheme::getTrayIconSurface(const std::string &nameOrPath,
     surfaceCache_[key] = surf;
     return surf;
   }
-  char keyBuf[256];
-  std::snprintf(keyBuf, sizeof(keyBuf), "tray:%s:%s:%d:%02x%02x%02x",
-                extraDir.c_str(), nameOrPath.c_str(), pixelSize,
+  char colorBuf[16];
+  std::snprintf(colorBuf, sizeof(colorBuf), "%02x%02x%02x",
                 static_cast<int>(overlayColor.r * 255),
                 static_cast<int>(overlayColor.g * 255),
                 static_cast<int>(overlayColor.b * 255));
-  auto it = surfaceCache_.find(keyBuf);
+  std::string key = "tray|" + extraDir + "|" + nameOrPath + "|" +
+                    std::to_string(pixelSize) + "|" + colorBuf;
+  auto it = surfaceCache_.find(key);
   if (it != surfaceCache_.end())
     return it->second;
 
@@ -409,13 +418,13 @@ cairo_surface_t *IconTheme::getTrayIconSurface(const std::string &nameOrPath,
   cairo_surface_t *raw =
       path.empty() ? nullptr : loadRawSurface(path, pixelSize);
   if (!raw) {
-    surfaceCache_[keyBuf] = nullptr;
+    surfaceCache_[key] = nullptr;
     return nullptr;
   }
   cairo_surface_t *out =
       makeDesaturatedOverlay(raw, pixelSize, 0.8, overlayColor, 0.10);
   cairo_surface_destroy(raw);
-  surfaceCache_[keyBuf] = out;
+  surfaceCache_[key] = out;
   return out;
 }
 
@@ -428,9 +437,12 @@ cairo_surface_t *IconTheme::getTrayFromRawSurface(cairo_surface_t *src,
     return nullptr;
   if (!monochrome)
     return src;
-  std::string key = "trayraw:" + cacheKey + ":" + std::to_string(pixelSize) +
-                    ":" + std::to_string(static_cast<int>(overlayColor.r * 255)) +
+  std::string key = "trayraw|" + cacheKey + "|" + std::to_string(pixelSize) +
+                    "|" +
+                    std::to_string(static_cast<int>(overlayColor.r * 255)) +
+                    "," +
                     std::to_string(static_cast<int>(overlayColor.g * 255)) +
+                    "," +
                     std::to_string(static_cast<int>(overlayColor.b * 255));
   auto it = surfaceCache_.find(key);
   if (it != surfaceCache_.end())
@@ -438,7 +450,7 @@ cairo_surface_t *IconTheme::getTrayFromRawSurface(cairo_surface_t *src,
   // Evict stale pixmap generations for the same tray service to prevent unbounded growth.
   size_t lastColon = cacheKey.rfind(':');
   if (lastColon != std::string::npos) {
-    std::string prefix = "trayraw:" + cacheKey.substr(0, lastColon + 1);
+    std::string prefix = "trayraw|" + cacheKey.substr(0, lastColon + 1);
     for (auto cit = surfaceCache_.begin(); cit != surfaceCache_.end();) {
       if (cit->first.rfind(prefix, 0) == 0) {
         if (cit->second)

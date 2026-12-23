@@ -34,11 +34,91 @@ std::string urlToLocalCachePath(const std::string &url) {
   return dir + "/" + buf;
 }
 
+int hexVal(char c) {
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  if (c >= 'a' && c <= 'f')
+    return 10 + (c - 'a');
+  if (c >= 'A' && c <= 'F')
+    return 10 + (c - 'A');
+  return -1;
+}
+
 std::string filePathFromUrl(const std::string &url) {
-  if (url.rfind("file://", 0) == 0) {
-    return url.substr(7);
+  std::string raw;
+  if (url.rfind("file://localhost/", 0) == 0)
+    raw = url.substr(16);
+  else if (url.rfind("file://", 0) == 0)
+    raw = url.substr(7);
+  else
+    return {};
+  std::string decoded;
+  decoded.reserve(raw.size());
+  for (size_t i = 0; i < raw.size(); ++i) {
+    if (raw[i] == '%' && i + 2 < raw.size()) {
+      int hi = hexVal(raw[i + 1]);
+      int lo = hexVal(raw[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        decoded.push_back(static_cast<char>((hi << 4) | lo));
+        i += 2;
+        continue;
+      }
+    }
+    decoded.push_back(raw[i]);
   }
-  return {};
+  return decoded;
+}
+
+void destroyArtEntry(CoverArtCacheEntry &e) {
+  if (e.art) {
+    cairo_surface_destroy(e.art);
+    e.art = nullptr;
+  }
+  if (e.blurred) {
+    cairo_surface_destroy(e.blurred);
+    e.blurred = nullptr;
+  }
+}
+
+void setArtCacheEntry(MediaControlsViewState &vs, const std::string &key,
+                      CoverArtCacheEntry entry) {
+  auto it = vs.artCache.find(key);
+  if (it != vs.artCache.end()) {
+    destroyArtEntry(it->second);
+    it->second = entry;
+  } else {
+    vs.artCache.emplace(key, entry);
+  }
+}
+
+void evictStaleCaches(MediaControlsViewState &vs,
+                      const std::vector<MprisState> &players) {
+  std::unordered_set<std::string> activeNames;
+  std::unordered_set<std::string> activeUrls;
+  for (const auto &p : players) {
+    activeNames.insert(p.dbusName);
+    if (!p.artUrl.empty())
+      activeUrls.insert(p.artUrl);
+  }
+  for (auto it = vs.playerAnims.begin(); it != vs.playerAnims.end();) {
+    if (activeNames.count(it->first) == 0 &&
+        (!vs.draggingSeek || it->first != vs.dragPlayer)) {
+      it = vs.playerAnims.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if (vs.artCache.size() > 16) {
+    for (auto it = vs.artCache.begin();
+         it != vs.artCache.end() && vs.artCache.size() > 16;) {
+      if (activeUrls.count(it->first) == 0) {
+        destroyArtEntry(it->second);
+        it = vs.artCache.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
 }
 
 cairo_surface_t *pixbufToCairo(GdkPixbuf *pb) {
@@ -818,6 +898,7 @@ MediaControls::MediaControls(WaylandApp &wl, BarServices &svc)
 }
 
 MediaControls::~MediaControls() {
+  *alive_ = false;
   svc_.spectrum.stop();
   if (surface_.surface())
     wl_.removeDismissableSurface(surface_.surface());
@@ -831,35 +912,84 @@ void MediaControls::ensureArtLoaded(const MprisState &p) {
     return;
   std::string local = filePathFromUrl(p.artUrl);
   if (!local.empty()) {
-    vs_.artCache[p.artUrl] = loadArtFromFile(local);
+    setArtCacheEntry(vs_, p.artUrl, loadArtFromFile(local));
     return;
   }
   if (p.artUrl.rfind("http://", 0) == 0 ||
       p.artUrl.rfind("https://", 0) == 0) {
-    std::string dest = urlToLocalCachePath(p.artUrl);
-    std::error_code ec;
-    if (fs::exists(dest, ec) && fs::file_size(dest, ec) > 0) {
-      vs_.artCache[p.artUrl] = loadArtFromFile(dest);
-      return;
+    uint64_t now = steadyNowMs();
+    auto fit = failedUrls_.find(p.artUrl);
+    if (fit != failedUrls_.end()) {
+      if (now < fit->second)
+        return;
+      failedUrls_.erase(fit);
     }
+    std::string dest = urlToLocalCachePath(p.artUrl);
     if (downloadingUrls_.count(p.artUrl) > 0)
       return;
+    std::error_code ec;
+    if (fs::exists(dest, ec) && fs::file_size(dest, ec) > 0) {
+      downloadingUrls_.insert(p.artUrl);
+      std::string url = p.artUrl;
+      auto alive = alive_;
+      auto loaded = std::make_shared<CoverArtCacheEntry>();
+      svc_.runner.runJob(
+          [dest, loaded]() { *loaded = loadArtFromFile(dest); },
+          [this, alive, url, loaded]() {
+            if (!*alive) {
+              destroyArtEntry(*loaded);
+              return;
+            }
+            downloadingUrls_.erase(url);
+            setArtCacheEntry(vs_, url, *loaded);
+            evictStaleCaches(vs_, svc_.mpris.players());
+            requestRedraw();
+          });
+      return;
+    }
     fs::create_directories(fs::path(dest).parent_path(), ec);
     downloadingUrls_.insert(p.artUrl);
     std::string url = p.artUrl;
-    svc_.runner.runAsync({"curl", "-4", "-sSL", "--max-time", "8", url, "-o",
-                          dest},
-                         [this, url, dest](int code, std::string) {
-                           downloadingUrls_.erase(url);
-                           std::error_code ec2;
-                           if (code == 0 && fs::exists(dest, ec2) &&
-                               fs::file_size(dest, ec2) > 0) {
-                             vs_.artCache[url] = loadArtFromFile(dest);
-                           } else {
-                             vs_.artCache[url] = {};
-                           }
-                           requestRedraw();
-                         });
+    std::string tmpDest = dest + ".tmp";
+    auto alive = alive_;
+    auto loaded = std::make_shared<CoverArtCacheEntry>();
+    auto ok = std::make_shared<bool>(false);
+    svc_.runner.runJob(
+        [url, dest, tmpDest, loaded, ok]() {
+          int code = -1;
+          ProcessRunner::runSync({"curl", "-4", "-sSL", "--max-time", "8", "-o",
+                                  tmpDest, "--", url},
+                                 &code);
+          std::error_code ec2;
+          if (code == 0 && fs::exists(tmpDest, ec2) &&
+              fs::file_size(tmpDest, ec2) > 0) {
+            fs::rename(tmpDest, dest, ec2);
+            if (!ec2) {
+              *loaded = loadArtFromFile(dest);
+              *ok = true;
+              return;
+            }
+          }
+          fs::remove(tmpDest, ec2);
+        },
+        [this, alive, url, loaded, ok]() {
+          if (!*alive) {
+            destroyArtEntry(*loaded);
+            return;
+          }
+          downloadingUrls_.erase(url);
+          if (*ok) {
+            failedUrls_.erase(url);
+            setArtCacheEntry(vs_, url, *loaded);
+            evictStaleCaches(vs_, svc_.mpris.players());
+          } else {
+            destroyArtEntry(*loaded);
+            if (failedUrls_.size() >= 32)
+              failedUrls_.erase(failedUrls_.begin());
+            failedUrls_[url] = steadyNowMs() + 30000;
+          }
+          requestRedraw();
+        });
   }
 }
 
@@ -1068,6 +1198,7 @@ void MediaControls::tick(uint64_t nowMs) {
     dirty = true;
   }
   (void)anyBandEnergy;
+  evictStaleCaches(vs_, svc_.mpris.players());
 
   if (dirty)
     requestRedraw();
@@ -1117,13 +1248,15 @@ void MediaControls::handleMotion(double x, double y) {
     return;
   }
   auto hit = hitTestMediaControls(vs_, x, y);
+  int prevHover = vs_.hoverAnims.hoveredId();
   vs_.hoverAnims.setHovered(hit.animId, now);
   bool clickable = (hit.kind == MediaHitKind::PlayPause ||
                     hit.kind == MediaHitKind::Prev ||
                     hit.kind == MediaHitKind::Next ||
                     hit.kind == MediaHitKind::SeekSlider);
   wl_.setCursor(clickable ? CursorKind::Pointer : CursorKind::Default);
-  requestRedraw();
+  if (vs_.hoverAnims.hoveredId() != prevHover)
+    requestRedraw();
 }
 
 void MediaControls::handleLeave() {

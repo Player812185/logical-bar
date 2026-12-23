@@ -16,6 +16,7 @@ void TextFieldController::setText(const std::string &s, bool moveToEnd) {
     anchor_ = std::min(anchor_, text_.size());
   }
   preferredX_ = -1.0;
+  layoutSynced_ = false;
 }
 
 void TextFieldController::clear() {
@@ -25,6 +26,7 @@ void TextFieldController::clear() {
   scrollX_ = 0.0;
   scrollY_ = 0.0;
   preferredX_ = -1.0;
+  layoutSynced_ = false;
 }
 
 std::string TextFieldController::selectedText() const {
@@ -46,6 +48,7 @@ bool TextFieldController::deleteSelection() {
   text_.erase(a, b - a);
   cursor_ = anchor_ = a;
   preferredX_ = -1.0;
+  layoutSynced_ = false;
   return true;
 }
 
@@ -61,6 +64,7 @@ void TextFieldController::insertText(const std::string &utf8, uint64_t nowMs) {
   anchor_ = cursor_;
   preferredX_ = -1.0;
   lastEditMs_ = nowMs;
+  layoutSynced_ = false;
 }
 
 void TextFieldController::backspace(uint64_t nowMs) {
@@ -68,6 +72,7 @@ void TextFieldController::backspace(uint64_t nowMs) {
     size_t prev = lui::utf8PrevChar(text_, cursor_);
     text_.erase(prev, cursor_ - prev);
     cursor_ = anchor_ = prev;
+    layoutSynced_ = false;
   }
   preferredX_ = -1.0;
   lastEditMs_ = nowMs;
@@ -77,6 +82,7 @@ void TextFieldController::del(uint64_t nowMs) {
   if (!deleteSelection() && cursor_ < text_.size()) {
     size_t next = lui::utf8NextChar(text_, cursor_);
     text_.erase(cursor_, next - cursor_);
+    layoutSynced_ = false;
   }
   preferredX_ = -1.0;
   lastEditMs_ = nowMs;
@@ -87,6 +93,7 @@ void TextFieldController::deleteWordBack(uint64_t nowMs) {
     size_t prev = lui::utf8PrevWord(text_, cursor_);
     text_.erase(prev, cursor_ - prev);
     cursor_ = anchor_ = prev;
+    layoutSynced_ = false;
   }
   preferredX_ = -1.0;
   lastEditMs_ = nowMs;
@@ -119,8 +126,13 @@ void TextFieldController::moveRight(bool select, bool byWord, uint64_t nowMs) {
 }
 
 void TextFieldController::moveHome(bool select, uint64_t nowMs) {
-  auto bounds = layout_.visualLineBounds(cursor_);
-  cursor_ = bounds.first;
+  if (layoutSynced_) {
+    cursor_ = layout_.visualLineBounds(cursor_).first;
+  } else {
+    size_t clamped = std::min(cursor_, text_.size());
+    size_t nl = text_.rfind('\n', clamped > 0 ? clamped - 1 : 0);
+    cursor_ = (clamped == 0 || nl == std::string::npos) ? 0 : (nl + 1);
+  }
   if (!select)
     anchor_ = cursor_;
   preferredX_ = -1.0;
@@ -128,8 +140,13 @@ void TextFieldController::moveHome(bool select, uint64_t nowMs) {
 }
 
 void TextFieldController::moveEnd(bool select, uint64_t nowMs) {
-  auto bounds = layout_.visualLineBounds(cursor_);
-  cursor_ = bounds.second;
+  if (layoutSynced_) {
+    cursor_ = layout_.visualLineBounds(cursor_).second;
+  } else {
+    size_t clamped = std::min(cursor_, text_.size());
+    size_t nl = text_.find('\n', clamped);
+    cursor_ = (nl == std::string::npos) ? text_.size() : nl;
+  }
   if (!select)
     anchor_ = cursor_;
   preferredX_ = -1.0;
@@ -269,6 +286,7 @@ void TextFieldController::syncLayout(const std::string &fontFamily,
                                      bool multiline, double spacingPx) {
   layout_.update(text_, fontFamily, sizePx, maxWidth, weight, multiline,
                  spacingPx);
+  layoutSynced_ = true;
 }
 
 void TextFieldController::ensureCaretVisible(double viewportW,

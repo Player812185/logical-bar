@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <functional>
 #include <string>
-#include <vector>
 
 namespace lbar {
 
@@ -39,16 +38,11 @@ public:
 private:
   ResourceUsageData data_{};
   int intervalMs_ = 3000;
-  int historyLen_ = 60;
   uint64_t nextPollMs_ = 0;
 
   bool hasPrevCpu_ = false;
   uint64_t prevTotal_ = 0;
   uint64_t prevIdle_ = 0;
-
-  std::vector<double> cpuHistory_;
-  std::vector<double> memHistory_;
-  std::vector<double> swapHistory_;
 };
 
 } // namespace lbar

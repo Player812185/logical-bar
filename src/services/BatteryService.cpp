@@ -134,8 +134,17 @@ void BatteryService::pollNow() {
         if (!*alive)
           return;
         inFlight_ = false;
+        bool changed =
+            (state_.available != next->available ||
+             state_.isCharging != next->isCharging ||
+             state_.isPluggedIn != next->isPluggedIn ||
+             state_.chargeState != next->chargeState ||
+             std::abs(state_.percentage - next->percentage) > 0.001 ||
+             std::abs(state_.energyRate - next->energyRate) > 0.05 ||
+             state_.timeToEmpty != next->timeToEmpty ||
+             state_.timeToFull != next->timeToFull);
         state_ = *next;
-        if (onChanged)
+        if (changed && onChanged)
           onChanged();
       });
 }

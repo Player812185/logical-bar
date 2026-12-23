@@ -1115,15 +1115,65 @@ void SysTrayService::refresh(bool force) {
         }
         if (!*unchanged) {
           lastServices_ = std::move(*newServices);
-          clearPixmaps();
-          items_.clear();
-          items_.reserve(fetched->size());
+          std::vector<TrayItemInfo> nextItems;
+          nextItems.reserve(fetched->size());
           for (auto &ri : *fetched) {
-            ri.info.pixmap = rawPixmapToCairo(ri.pixmap);
-            ri.info.pixmapGen = ri.info.pixmap ? nextPixmapGen_++ : 0;
-            items_.push_back(std::move(ri.info));
+            cairo_surface_t *newSurf = rawPixmapToCairo(ri.pixmap);
+            uint64_t gen = 0;
+            bool reused = false;
+            if (newSurf) {
+              int nw = cairo_image_surface_get_width(newSurf);
+              int nh = cairo_image_surface_get_height(newSurf);
+              int ns = cairo_image_surface_get_stride(newSurf);
+              const unsigned char *nd = cairo_image_surface_get_data(newSurf);
+              for (auto &old : items_) {
+                if (old.pixmap && old.service == ri.info.service &&
+                    old.objectPath == ri.info.objectPath &&
+                    old.id == ri.info.id) {
+                  if (cairo_image_surface_get_width(old.pixmap) == nw &&
+                      cairo_image_surface_get_height(old.pixmap) == nh &&
+                      cairo_image_surface_get_stride(old.pixmap) == ns &&
+                      std::memcmp(cairo_image_surface_get_data(old.pixmap), nd,
+                                  static_cast<size_t>(nh) *
+                                      static_cast<size_t>(ns)) == 0) {
+                    cairo_surface_destroy(newSurf);
+                    newSurf = old.pixmap;
+                    gen = old.pixmapGen;
+                    old.pixmap = nullptr;
+                    reused = true;
+                  }
+                  break;
+                }
+              }
+              if (!reused)
+                gen = nextPixmapGen_++;
+            }
+            ri.info.pixmap = newSurf;
+            ri.info.pixmapGen = gen;
+            nextItems.push_back(std::move(ri.info));
           }
-          if (onChanged)
+          bool changed = (nextItems.size() != items_.size());
+          if (!changed) {
+            for (size_t i = 0; i < nextItems.size(); ++i) {
+              const auto &a = items_[i];
+              const auto &b = nextItems[i];
+              if (a.service != b.service || a.busName != b.busName ||
+                  a.objectPath != b.objectPath ||
+                  a.interfaceName != b.interfaceName || a.id != b.id ||
+                  a.title != b.title || a.iconName != b.iconName ||
+                  a.iconThemePath != b.iconThemePath || a.status != b.status ||
+                  a.tooltipTitle != b.tooltipTitle ||
+                  a.tooltipDesc != b.tooltipDesc || a.menuPath != b.menuPath ||
+                  a.hasMenu != b.hasMenu || a.itemIsMenu != b.itemIsMenu ||
+                  a.pixmapGen != b.pixmapGen) {
+                changed = true;
+                break;
+              }
+            }
+          }
+          clearPixmaps();
+          items_ = std::move(nextItems);
+          if (changed && onChanged)
             onChanged();
         }
         if (refreshPending_) {
@@ -1315,11 +1365,12 @@ void SysTrayService::triggerMenuEntry(const TrayItemInfo &item,
         sd_bus *bus = nullptr;
         if (sd_bus_open_user(&bus) < 0)
           return;
+        sd_bus_set_method_call_timeout(bus, kBusCallTimeoutUsec);
         sd_bus_call_method(bus, busName.c_str(), menuPath.c_str(),
                            "com.canonical.dbusmenu", "Event", nullptr, nullptr,
                            "isvu", entryId, "clicked", "i", 0,
                            static_cast<uint32_t>(0));
-        sd_bus_unref(bus);
+        sd_bus_flush_close_unref(bus);
       },
       nullptr);
 }
@@ -1346,8 +1397,8 @@ void SysTrayService::tick(uint64_t nowMs) {
     refresh(force);
   }
   if (nowMs >= nextPollMs_) {
-    nextPollMs_ = nowMs + 4000;
-    refresh(true);
+    nextPollMs_ = nowMs + (bus_ ? 10000 : 4000);
+    refresh(bus_ == nullptr);
   }
 }
 

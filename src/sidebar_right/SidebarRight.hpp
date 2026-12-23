@@ -100,6 +100,7 @@ private:
   std::string notifSwipeApp_;
 
   bool open_ = false;
+  bool lastWifiCaretVisible_ = false;
   double pointerX_ = 0.0;
   double pointerY_ = 0.0;
 };

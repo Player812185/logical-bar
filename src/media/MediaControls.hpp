@@ -8,6 +8,7 @@
 #include <cairo/cairo.h>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -106,6 +107,8 @@ private:
 
   SpringValue openAnim_{1.0};
   std::unordered_set<std::string> downloadingUrls_;
+  std::unordered_map<std::string, uint64_t> failedUrls_;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   bool open_ = false;
   double anchorCenterX_ = -1.0;
   int lastHeight_ = 0;

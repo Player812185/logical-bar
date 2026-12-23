@@ -64,6 +64,7 @@ private:
   double scrollX_ = 0.0;
   double scrollY_ = 0.0;
   uint64_t lastEditMs_ = 0;
+  bool layoutSynced_ = false;
   lui::InputTextLayout layout_;
 };
 

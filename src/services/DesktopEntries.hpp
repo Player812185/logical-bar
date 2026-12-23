@@ -9,7 +9,9 @@ namespace lbar {
 
 struct DesktopEntryInfo {
   std::string id;
+  std::string idLower;
   std::string name;
+  std::string nameLower;
   std::string icon;
   std::string startupWmClass;
 };

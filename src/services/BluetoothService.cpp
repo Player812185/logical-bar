@@ -30,6 +30,7 @@ void BluetoothService::refresh() {
         sd_bus *bus = nullptr;
         if (sd_bus_open_system(&bus) < 0)
           return;
+        sd_bus_set_method_call_timeout(bus, 3000000ULL);
 
         sd_bus_message *reply = nullptr;
         if (sd_bus_call_method(bus, "org.bluez", "/",
@@ -206,8 +207,30 @@ void BluetoothService::refresh() {
         if (*ok) {
           next->busyDevicePath = state_.busyDevicePath;
           next->busyAction = state_.busyAction;
+          bool changed =
+              (state_.available != next->available ||
+               state_.enabled != next->enabled ||
+               state_.discovering != next->discovering ||
+               state_.connected != next->connected ||
+               state_.adapterPath != next->adapterPath ||
+               state_.firstActiveDeviceName != next->firstActiveDeviceName ||
+               state_.devices.size() != next->devices.size());
+          if (!changed) {
+            for (size_t i = 0; i < state_.devices.size(); ++i) {
+              const auto &a = state_.devices[i];
+              const auto &b = next->devices[i];
+              if (a.path != b.path || a.name != b.name ||
+                  a.address != b.address || a.icon != b.icon ||
+                  a.paired != b.paired || a.trusted != b.trusted ||
+                  a.connected != b.connected ||
+                  a.batteryPct != b.batteryPct) {
+                changed = true;
+                break;
+              }
+            }
+          }
           state_ = std::move(*next);
-          if (onChanged)
+          if (changed && onChanged)
             onChanged();
         }
       });
@@ -225,6 +248,7 @@ void BluetoothService::setEnabled(bool enabled) {
         sd_bus *bus = nullptr;
         if (sd_bus_open_system(&bus) < 0)
           return;
+        sd_bus_set_method_call_timeout(bus, 3000000ULL);
         sd_bus_set_property(bus, "org.bluez", adapterPath.c_str(),
                             "org.bluez.Adapter1", "Powered", nullptr, "b",
                             enabled ? 1 : 0);
@@ -247,6 +271,7 @@ void BluetoothService::setDiscovering(bool discovering) {
         sd_bus *bus = nullptr;
         if (sd_bus_open_system(&bus) < 0)
           return;
+        sd_bus_set_method_call_timeout(bus, 3000000ULL);
         sd_bus_call_method(bus, "org.bluez", adapterPath.c_str(),
                            "org.bluez.Adapter1",
                            discovering ? "StartDiscovery" : "StopDiscovery",
@@ -276,6 +301,7 @@ void BluetoothService::toggleConnect(const std::string &devicePath,
         sd_bus *bus = nullptr;
         if (sd_bus_open_system(&bus) < 0)
           return;
+        sd_bus_set_method_call_timeout(bus, 3000000ULL);
         sd_bus_set_method_call_timeout(bus, 10000000ULL);
         sd_bus_call_method(bus, "org.bluez", devicePath.c_str(),
                            "org.bluez.Device1",
@@ -307,6 +333,7 @@ void BluetoothService::pairAndConnect(const std::string &devicePath) {
         sd_bus *bus = nullptr;
         if (sd_bus_open_system(&bus) < 0)
           return;
+        sd_bus_set_method_call_timeout(bus, 3000000ULL);
         sd_bus_set_method_call_timeout(bus, 15000000ULL);
         sd_bus_call_method(bus, "org.bluez", devicePath.c_str(),
                            "org.bluez.Device1", "Pair", nullptr, nullptr, "");
@@ -348,6 +375,7 @@ void BluetoothService::forgetDevice(const std::string &devicePath) {
         sd_bus *bus = nullptr;
         if (sd_bus_open_system(&bus) < 0)
           return;
+        sd_bus_set_method_call_timeout(bus, 3000000ULL);
         sd_bus_set_method_call_timeout(bus, 10000000ULL);
         sd_bus_call_method(bus, "org.bluez", adapterPath.c_str(),
                            "org.bluez.Adapter1", "RemoveDevice", nullptr,
@@ -374,6 +402,7 @@ void BluetoothService::setTrusted(const std::string &devicePath, bool trusted) {
         sd_bus *bus = nullptr;
         if (sd_bus_open_system(&bus) < 0)
           return;
+        sd_bus_set_method_call_timeout(bus, 3000000ULL);
         sd_bus_set_property(bus, "org.bluez", devicePath.c_str(),
                             "org.bluez.Device1", "Trusted", nullptr, "b",
                             trusted ? 1 : 0);

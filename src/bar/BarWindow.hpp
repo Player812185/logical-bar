@@ -148,6 +148,7 @@ private:
   std::vector<WsIconAnim> wsIconAnims_;
 
   int lastActiveWsIdx_ = -1;
+  int64_t lastClockBucket_ = -1;
   bool lastHidden_ = false;
   bool lastLeftOpen_ = false;
   bool lastRightOpen_ = false;

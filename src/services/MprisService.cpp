@@ -93,6 +93,7 @@ void MprisService::refresh() {
         sd_bus *bus = nullptr;
         if (sd_bus_open_user(&bus) < 0)
           return;
+        sd_bus_set_method_call_timeout(bus, 1500000ULL);
 
         sd_bus_message *reply = nullptr;
         if (sd_bus_call_method(bus, "org.freedesktop.DBus",
@@ -183,14 +184,25 @@ void MprisService::refresh() {
                     else
                       sd_bus_message_skip(metaMsg, "v");
                   } else if (std::strcmp(k, "mpris:trackid") == 0) {
-                    const char *v = nullptr;
-                    if (sd_bus_message_read(metaMsg, "v", "o", &v) > 0 && v)
-                      cur.trackId = v;
-                    else if (sd_bus_message_read(metaMsg, "v", "s", &v) > 0 &&
-                             v)
-                      cur.trackId = v;
-                    else
+                    const char *vContents = nullptr;
+                    if (sd_bus_message_peek_type(metaMsg, nullptr, &vContents) >=
+                            0 &&
+                        vContents &&
+                        (std::strcmp(vContents, "o") == 0 ||
+                         std::strcmp(vContents, "s") == 0)) {
+                      if (sd_bus_message_enter_container(metaMsg, 'v',
+                                                         vContents) >= 0) {
+                        const char *v = nullptr;
+                        if (sd_bus_message_read_basic(metaMsg, vContents[0],
+                                                      &v) >= 0 &&
+                            v) {
+                          cur.trackId = v;
+                        }
+                        sd_bus_message_exit_container(metaMsg);
+                      }
+                    } else {
                       sd_bus_message_skip(metaMsg, "v");
+                    }
                   } else if (std::strcmp(k, "xesam:artist") == 0) {
                     if (sd_bus_message_enter_container(metaMsg, 'v', "as") >=
                         0) {
@@ -208,15 +220,38 @@ void MprisService::refresh() {
                       sd_bus_message_skip(metaMsg, "v");
                     }
                   } else if (std::strcmp(k, "mpris:length") == 0) {
-                    int64_t lenUsec = 0;
-                    uint64_t ulen = 0;
-                    if (sd_bus_message_read(metaMsg, "v", "x", &lenUsec) > 0) {
-                      cur.lengthSec =
-                          std::max(0.0, static_cast<double>(lenUsec) / 1e6);
-                    } else if (sd_bus_message_read(metaMsg, "v", "t", &ulen) >
-                               0) {
-                      cur.lengthSec =
-                          std::max(0.0, static_cast<double>(ulen) / 1e6);
+                    const char *vContents = nullptr;
+                    if (sd_bus_message_peek_type(metaMsg, nullptr, &vContents) >=
+                            0 &&
+                        vContents &&
+                        (std::strcmp(vContents, "x") == 0 ||
+                         std::strcmp(vContents, "t") == 0 ||
+                         std::strcmp(vContents, "d") == 0)) {
+                      if (sd_bus_message_enter_container(metaMsg, 'v',
+                                                         vContents) >= 0) {
+                        if (vContents[0] == 'x') {
+                          int64_t lenUsec = 0;
+                          if (sd_bus_message_read_basic(metaMsg, 'x',
+                                                        &lenUsec) >= 0) {
+                            cur.lengthSec = std::max(
+                                0.0, static_cast<double>(lenUsec) / 1e6);
+                          }
+                        } else if (vContents[0] == 't') {
+                          uint64_t ulen = 0;
+                          if (sd_bus_message_read_basic(metaMsg, 't', &ulen) >=
+                              0) {
+                            cur.lengthSec =
+                                std::max(0.0, static_cast<double>(ulen) / 1e6);
+                          }
+                        } else if (vContents[0] == 'd') {
+                          double dlen = 0.0;
+                          if (sd_bus_message_read_basic(metaMsg, 'd', &dlen) >=
+                              0) {
+                            cur.lengthSec = std::max(0.0, dlen / 1e6);
+                          }
+                        }
+                        sd_bus_message_exit_container(metaMsg);
+                      }
                     } else {
                       sd_bus_message_skip(metaMsg, "v");
                     }
@@ -251,17 +286,40 @@ void MprisService::refresh() {
           if (isRealPlayer(p.dbusName, hasPlasma))
             kept.push_back(p);
         }
-        players_ = filterDuplicatePlayers(kept);
+        std::vector<MprisState> nextPlayers = filterDuplicatePlayers(kept);
         MprisState best{};
-        for (const auto &cur : players_) {
+        for (const auto &cur : nextPlayers) {
           if (!best.hasPlayer || (cur.isPlaying && !best.isPlaying)) {
             best = cur;
             if (best.isPlaying)
               break;
           }
         }
+        auto mprisEq = [&](const MprisState &a, const MprisState &b) {
+          if (a.hasPlayer != b.hasPlayer || a.isPlaying != b.isPlaying ||
+              a.canSeek != b.canSeek || a.dbusName != b.dbusName ||
+              a.identity != b.identity || a.trackId != b.trackId ||
+              a.artUrl != b.artUrl || a.trackTitle != b.trackTitle ||
+              a.trackArtist != b.trackArtist || a.trackAlbum != b.trackAlbum ||
+              std::abs(a.lengthSec - b.lengthSec) > 0.05) {
+            return false;
+          }
+          double posTol = fastPoll_ ? 0.05 : 0.4;
+          return std::abs(a.positionSec - b.positionSec) <= posTol;
+        };
+        bool changed = (nextPlayers.size() != players_.size()) ||
+                       !mprisEq(state_, best);
+        if (!changed) {
+          for (size_t i = 0; i < nextPlayers.size(); ++i) {
+            if (!mprisEq(players_[i], nextPlayers[i])) {
+              changed = true;
+              break;
+            }
+          }
+        }
+        players_ = std::move(nextPlayers);
         state_ = std::move(best);
-        if (onChanged)
+        if (changed && onChanged)
           onChanged();
       });
 }
@@ -288,6 +346,7 @@ void MprisService::callMethod(const char *method,
         sd_bus *bus = nullptr;
         if (sd_bus_open_user(&bus) < 0)
           return;
+        sd_bus_set_method_call_timeout(bus, 1500000ULL);
         sd_bus_call_method(bus, target.c_str(), "/org/mpris/MediaPlayer2",
                            "org.mpris.MediaPlayer2.Player", mName.c_str(),
                            nullptr, nullptr, "");
@@ -346,6 +405,7 @@ void MprisService::seekTo(double positionSec, const std::string &dbusName) {
         sd_bus *bus = nullptr;
         if (sd_bus_open_user(&bus) < 0)
           return;
+        sd_bus_set_method_call_timeout(bus, 1500000ULL);
         if (!trackId.empty() && trackId[0] == '/') {
           sd_bus_call_method(bus, targetName.c_str(), "/org/mpris/MediaPlayer2",
                              "org.mpris.MediaPlayer2.Player", "SetPosition",

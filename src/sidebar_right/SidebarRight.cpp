@@ -324,9 +324,15 @@ void SidebarRight::tick(uint64_t nowMs) {
        svc_.network.state().wifiEnabled &&
        (svc_.network.state().wifiScanning ||
         !svc_.network.state().connectingSsid.empty()));
-  if (btAnimActive || wifiAnimActive ||
-      (vs_.activeDialog == RightDialogKind::Wifi && vs_.wifiPassFocused)) {
+  if (btAnimActive || wifiAnimActive) {
     dirty = true;
+  }
+  if (vs_.activeDialog == RightDialogKind::Wifi && vs_.wifiPassFocused) {
+    bool caretVis = ((nowMs / 530) % 2) == 0;
+    if (caretVis != lastWifiCaretVisible_) {
+      lastWifiCaretVisible_ = caretVis;
+      dirty = true;
+    }
   }
 
   // Finalize pending single-item dismissals once slid out
@@ -384,6 +390,46 @@ void SidebarRight::tick(uint64_t nowMs) {
     vs_.notifItemDismissX.clear();
     svc_.notifications.discardAll();
     dirty = true;
+  }
+
+  // Prune stale notification animation maps for removed items/groups once settled
+  if (!vs_.notifItemDismissX.empty() || !vs_.notifGroupExpanded.empty() ||
+      !vs_.notifGroupExpandAnim.empty() || !vs_.notifGroupSwipeX.empty()) {
+    std::unordered_set<int> liveIds;
+    std::unordered_set<std::string> liveApps;
+    for (const auto &n : svc_.notifications.list()) {
+      liveIds.insert(n.id);
+      liveApps.insert(n.appName.empty() ? "System" : n.appName);
+    }
+    for (auto it = vs_.notifItemDismissX.begin();
+         it != vs_.notifItemDismissX.end();) {
+      if (liveIds.count(it->first) == 0 && !it->second.running())
+        it = vs_.notifItemDismissX.erase(it);
+      else
+        ++it;
+    }
+    for (auto it = vs_.notifGroupExpandAnim.begin();
+         it != vs_.notifGroupExpandAnim.end();) {
+      if (liveApps.count(it->first) == 0 && !it->second.running())
+        it = vs_.notifGroupExpandAnim.erase(it);
+      else
+        ++it;
+    }
+    for (auto it = vs_.notifGroupSwipeX.begin();
+         it != vs_.notifGroupSwipeX.end();) {
+      if (liveApps.count(it->first) == 0 && !it->second.running())
+        it = vs_.notifGroupSwipeX.erase(it);
+      else
+        ++it;
+    }
+    for (auto it = vs_.notifGroupExpanded.begin();
+         it != vs_.notifGroupExpanded.end();) {
+      if (liveApps.count(it->first) == 0 &&
+          vs_.notifGroupExpandAnim.count(it->first) == 0)
+        it = vs_.notifGroupExpanded.erase(it);
+      else
+        ++it;
+    }
   }
 
   // Expire "copied" confirmation icon timers
@@ -508,6 +554,9 @@ uint64_t SidebarRight::nextWakeupMs(uint64_t nowMs) const {
   if (dlgIndeterminate)
     return surface_.isFramePending() ? 50 : 16;
   uint64_t nextCopy = std::numeric_limits<uint64_t>::max();
+  if (vs_.activeDialog == RightDialogKind::Wifi && vs_.wifiPassFocused) {
+    nextCopy = std::min<uint64_t>(nextCopy, 530 - (nowMs % 530) + 2);
+  }
   for (const auto &[id, until] : vs_.notifCopiedUntilMs) {
     uint64_t rem = (until <= nowMs) ? 0 : (until - nowMs);
     nextCopy = std::min(nextCopy, rem);
@@ -816,8 +865,9 @@ void SidebarRight::handleMotion(double x, double y) {
     }
   }
   auto hit = hitTestSidebarRight(vs_, x, y);
+  int prevHover = vs_.hoverAnims.hoveredId();
   vs_.hoverAnims.setHovered(hit.animId, now);
-  if (hit.animId != 0 || vs_.hoverAnims.running())
+  if (vs_.hoverAnims.hoveredId() != prevHover)
     requestRedraw();
 
   bool clickable = (hit.kind != SrHitKind::None && hit.kind != SrHitKind::Card &&
@@ -917,7 +967,7 @@ void SidebarRight::handleButton(uint32_t btn, bool pressed, double x,
     break;
   case SrHitKind::SysPower:
     if (isLeft)
-      svc_.runner.spawnDetached({"bash", "-c", "hyprctl dispatch exit"});
+      svc_.runner.spawnDetached({"hyprctl", "dispatch", "exit"});
     break;
   case SrHitKind::SliderBrightness:
   case SrHitKind::SliderVolume:

@@ -74,12 +74,12 @@ void NetworkService::refresh() {
         std::string name = cut("---STR---", pos);
         std::string strength = trimCopy(out.substr(pos));
 
-        state_.wifiEnabled = (radio == "enabled");
-        state_.networkName = name;
+        bool nextWifiEnabled = (radio == "enabled");
+        int nextStrength = 0;
         try {
-          state_.networkStrength = strength.empty() ? 0 : std::stoi(strength);
+          nextStrength = strength.empty() ? 0 : std::stoi(strength);
         } catch (...) {
-          state_.networkStrength = 0;
+          nextStrength = 0;
         }
 
         bool hasEth = false;
@@ -105,10 +105,18 @@ void NetworkService::refresh() {
               wStat = "disabled";
           }
         }
+        bool changed = (state_.wifiEnabled != nextWifiEnabled ||
+                        state_.networkName != name ||
+                        state_.networkStrength != nextStrength ||
+                        state_.ethernet != hasEth || state_.wifi != hasWifi ||
+                        state_.wifiStatus != wStat);
+        state_.wifiEnabled = nextWifiEnabled;
+        state_.networkName = std::move(name);
+        state_.networkStrength = nextStrength;
         state_.ethernet = hasEth;
         state_.wifi = hasWifi;
-        state_.wifiStatus = wStat;
-        if (onChanged)
+        state_.wifiStatus = std::move(wStat);
+        if (changed && onChanged)
           onChanged();
       });
 }

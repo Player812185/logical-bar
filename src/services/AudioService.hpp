@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,7 @@ struct AudioState {
 class AudioService {
 public:
   explicit AudioService(ProcessRunner &runner);
+  ~AudioService();
 
   void init();
   void refresh();
@@ -64,6 +66,7 @@ private:
   AudioState state_{};
   uint64_t nextPollMs_ = 0;
   bool polling_ = false;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 } // namespace lbar

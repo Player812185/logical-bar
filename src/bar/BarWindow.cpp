@@ -3,12 +3,28 @@
 #include "wayland/WlrLayerShellProtocol.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <ctime>
 #include <limits>
 #include <linux/input-event-codes.h>
 #include <unordered_set>
 
 namespace lbar::bar {
+
+namespace {
+int64_t currentClockBucket(bool secondPrecision, bool useFixedTime) {
+  if (useFixedTime)
+    return 0;
+  std::time_t t = std::time(nullptr);
+  std::tm lt{};
+  localtime_r(&t, &lt);
+  int64_t minBucket =
+      ((static_cast<int64_t>(lt.tm_year) * 400 + lt.tm_yday) * 1440) +
+      lt.tm_hour * 60 + lt.tm_min;
+  return secondPrecision ? (minBucket * 60 + lt.tm_sec) : minBucket;
+}
+} // namespace
 
 BarWindow::BarWindow(WaylandApp &wl, BarServices &svc, BarPopups &popups,
                      OutputInfo *output)
@@ -205,6 +221,13 @@ void BarWindow::tick(uint64_t nowMs) {
   const auto &cfg = svc_.cfg.config();
   const auto &ap = svc_.cfg.appearance();
   SpringSpec presSpec = motion::spatialDefault();
+
+  int64_t clockBucket =
+      currentClockBucket(cfg.timeSecondPrecision, svc_.state.useFixedTime);
+  if (clockBucket != lastClockBucket_) {
+    lastClockBucket_ = clockBucket;
+    dirty = true;
+  }
 
   // Super hold for workspace numbers
   if (svc_.state.superDown) {
@@ -609,18 +632,35 @@ uint64_t BarWindow::nextWakeupMs(uint64_t nowMs) const {
   }
   if (anim)
     return surface_.isFramePending() ? 50 : 0;
+  uint64_t next = std::numeric_limits<uint64_t>::max();
   if (hovered_ && !trayDragging_ && hoverKind_ == BarHitKind::TrayItem &&
       !tooltipShownForHover_) {
     uint64_t at = hoverSinceMs_ + 350;
-    return (at <= nowMs) ? 0 : (at - nowMs);
+    next = std::min<uint64_t>(next, (at <= nowMs) ? 0 : (at - nowMs));
   }
   if (svc_.state.superDown && !superNumberShown_) {
     uint64_t at = superHoldStartMs_ +
                   static_cast<uint64_t>(
                       std::max(0, svc_.cfg.config().wsShowNumberDelay));
-    return (at <= nowMs) ? 0 : (at - nowMs);
+    next = std::min<uint64_t>(next, (at <= nowMs) ? 0 : (at - nowMs));
   }
-  return std::numeric_limits<uint64_t>::max();
+  if (svc_.state.superDown && svc_.cfg.config().autoHideShowOnSuper &&
+      !svc_.state.superShowBar) {
+    uint64_t at = superHoldStartMs_ +
+                  static_cast<uint64_t>(
+                      std::max(0, svc_.cfg.config().autoHideShowOnSuperDelay));
+    next = std::min<uint64_t>(next, (at <= nowMs) ? 0 : (at - nowMs));
+  }
+  if (!svc_.state.useFixedTime) {
+    using namespace std::chrono;
+    uint64_t epochMs = static_cast<uint64_t>(
+        duration_cast<milliseconds>(system_clock::now().time_since_epoch())
+            .count());
+    uint64_t period = svc_.cfg.config().timeSecondPrecision ? 1000ULL : 60000ULL;
+    uint64_t rem = period - (epochMs % period) + 2ULL;
+    next = std::min(next, std::max<uint64_t>(5ULL, rem));
+  }
+  return next;
 }
 
 void BarWindow::render(cairo_t *cr, int w, int h) {
@@ -1028,9 +1068,9 @@ void BarWindow::handleButton(uint32_t button, bool pressed, double x,
     if (button == BTN_LEFT) {
       std::string mode =
           svc_.cfg.appearance().m3.darkmode ? "light" : "dark";
-      ProcessRunner::spawnShellDetached(
-          configDir() + "/quickshell/ii/scripts/colors/switchwall.sh --mode " +
-          mode + " --noswitch");
+      ProcessRunner::spawnDetached(
+          {configDir() + "/quickshell/ii/scripts/colors/switchwall.sh",
+           "--mode", mode, "--noswitch"});
     }
     break;
   case BarHitKind::UtilPowerProfile:

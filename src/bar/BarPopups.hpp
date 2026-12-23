@@ -129,7 +129,6 @@ private:
 
   std::vector<Rect> hitRects_;
   int hoveredIdx_ = -1;
-  ui::HoverAnimSet hoverAnims_;
   SpringValue openSpatial_{1.0};
   SpringValue openAlpha_{1.0};
   Rect recPauseRect_{};

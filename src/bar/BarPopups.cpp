@@ -644,16 +644,12 @@ void BarPopups::presentSurface(const BarPopupAnchor &anchor, bool dismissable) {
   anchor_ = anchor;
   dismissable_ = dismissable;
 
-  cairo_surface_t *tmp = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
-  cairo_t *tcr = cairo_create(tmp);
   const std::vector<TrayMenuEntry> *curMenu =
       menuStack_.empty() ? nullptr : &menuStack_.back().entries;
   Vec2 cardSz = measurePopupSnapshot(
-      tcr, svc_, kind_, tooltipText_,
+      nullptr, svc_, kind_, tooltipText_,
       kind_ == PopupKind::TrayMenu ? &activeTrayItem_ : nullptr, curMenu,
       overflowDragging_);
-  cairo_destroy(tcr);
-  cairo_surface_destroy(tmp);
 
   int winW = static_cast<int>(std::ceil(cardSz.x + kElevMargin * 2.0));
   int winH = static_cast<int>(std::ceil(cardSz.y + kElevMargin * 2.0));
@@ -899,8 +895,7 @@ void BarPopups::hide(PopupKind onlyKind) {
 }
 
 void BarPopups::tick(uint64_t nowMs) {
-  bool moved = hoverAnims_.tick(nowMs);
-  moved |= openSpatial_.update(nowMs);
+  bool moved = openSpatial_.update(nowMs);
   moved |= openAlpha_.update(nowMs);
   if (closing_ &&
       ((!openAlpha_.running() && !openSpatial_.running()) ||
@@ -915,8 +910,7 @@ void BarPopups::tick(uint64_t nowMs) {
 }
 
 uint64_t BarPopups::nextWakeupMs(uint64_t) const {
-  if (closing_ || hoverAnims_.running() || openSpatial_.running() ||
-      openAlpha_.running())
+  if (closing_ || openSpatial_.running() || openAlpha_.running())
     return surface_.isFramePending() ? 50 : 0;
   return std::numeric_limits<uint64_t>::max();
 }
@@ -1078,7 +1072,6 @@ void BarPopups::handleMotion(double x, double y) {
   }
   if (next != hoveredIdx_) {
     hoveredIdx_ = next;
-    hoverAnims_.setHovered(next >= 0 ? (100 + next) : 0, steadyNowMs());
     wl_.setCursor(next >= 0 ? CursorKind::Pointer : CursorKind::Default);
     surface_.requestFrame();
   }
@@ -1087,7 +1080,6 @@ void BarPopups::handleMotion(double x, double y) {
 void BarPopups::handleLeave() {
   if (overflowDragging_)
     return;
-  hoverAnims_.onPointerLeave(steadyNowMs());
   if (hoveredIdx_ != -1) {
     hoveredIdx_ = -1;
     wl_.setCursor(CursorKind::Default);

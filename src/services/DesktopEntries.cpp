@@ -3,7 +3,6 @@
 
 #include <filesystem>
 #include <fstream>
-#include <regex>
 
 namespace fs = std::filesystem;
 
@@ -64,9 +63,10 @@ void DesktopEntries::scanDir(const std::string &dirPath) {
         info.startupWmClass = v;
     }
     if (!info.icon.empty()) {
-      std::string idL = toLowerCopy(info.id);
-      if (byIdLower_.find(idL) == byIdLower_.end()) {
-        byIdLower_[idL] = info.icon;
+      info.idLower = toLowerCopy(info.id);
+      info.nameLower = toLowerCopy(info.name);
+      if (byIdLower_.find(info.idLower) == byIdLower_.end()) {
+        byIdLower_[info.idLower] = info.icon;
       }
       if (!info.startupWmClass.empty()) {
         std::string wmL = toLowerCopy(info.startupWmClass);
@@ -145,10 +145,8 @@ std::string DesktopEntries::guessIcon(
 
   // Substring search in desktop entries
   for (const auto &e : entries_) {
-    std::string idL = toLowerCopy(e.id);
-    std::string nmL = toLowerCopy(e.name);
-    if ((idL.find(lower) != std::string::npos ||
-         nmL.find(lower) != std::string::npos) &&
+    if ((e.idLower.find(lower) != std::string::npos ||
+         e.nameLower.find(lower) != std::string::npos) &&
         iconExists(e.icon)) {
       return cacheAndReturn(e.icon);
     }
