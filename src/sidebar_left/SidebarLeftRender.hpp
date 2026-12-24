@@ -3,6 +3,7 @@
 #include "bar/BarState.hpp"
 #include "core/Types.hpp"
 #include "ui/BarPrimitives.hpp"
+#include "ui/PackageManagerView.hpp"
 #include "ui/TextFieldController.hpp"
 
 #include <cairo/cairo.h>
@@ -42,6 +43,18 @@ inline int slAnimId(SlHitKind kind, int index = 0) {
   return ((static_cast<int>(kind) & 0x7f) << 20) + 1 + idx;
 }
 
+inline ui::PackageCardSpec makeLogicalAiPackageSpec() {
+  ui::PackageCardSpec spec;
+  spec.packageName = "logical-ai";
+  spec.displayName = "Logical AI";
+  spec.iconSymbol = "neurology";
+  spec.installedSubtitle = "Use the new Logical AI module";
+  spec.notInstalledSubtitle =
+      "Package logical-ai is not installed. Install it via DNF to use the "
+      "Logical AI module.";
+  return spec;
+}
+
 struct SidebarLeftViewState {
   int activeTabIndex = 0;
   bool extended = false;
@@ -61,6 +74,7 @@ struct SidebarLeftViewState {
   double sourceLangSwitchFrac = 1.0;
 
   ui::TextFieldController transInput;
+  ui::PackageManagerView aiPkgView{makeLogicalAiPackageSpec()};
   bool showLangDialog = false;
   bool langDialogIsTarget = false;
   double langScrollY = 0.0;

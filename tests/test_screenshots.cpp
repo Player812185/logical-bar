@@ -11,6 +11,8 @@
 #include "ui/BarPrimitives.hpp"
 #include "ui/TextFieldController.hpp"
 
+#include <logical-pkg/LogicalPkg.hpp>
+
 #include <algorithm>
 #include <cairo/cairo.h>
 #include <cmath>
@@ -19,7 +21,10 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <limits>
+#include <poll.h>
 #include <string>
+#include <unistd.h>
 #define CHECK(expr)                                                            \
   do {                                                                         \
     if (!(expr)) {                                                             \
@@ -1546,6 +1551,327 @@ void testOsdAndMediaSnapshots() {
   std::cout << "[PASS] testOsdAndMediaSnapshots\n";
 }
 
+void testLogicalPkgEngine() {
+  // 1. Package name validation
+  CHECK(lpkg::isValidPackageName("logical-ai"));
+  CHECK(lpkg::isValidPackageName("libstdc++"));
+  CHECK(lpkg::isValidPackageName("foo.bar-1_2"));
+  CHECK(!lpkg::isValidPackageName(""));
+  CHECK(!lpkg::isValidPackageName("-y"));
+  CHECK(!lpkg::isValidPackageName("--help"));
+  CHECK(!lpkg::isValidPackageName("a;rm"));
+  CHECK(!lpkg::isValidPackageName("a b"));
+  CHECK(!lpkg::isValidPackageName("a/b"));
+
+  // 2. ANSI stripping
+  std::string ansi =
+      "\x1b[1;32m[1/3]\x1b[0m \x1b]0;title\x07" "Downloading\x1b[K\x1b]8;;url\x1b\\ ok";
+  CHECK(lpkg::stripAnsiSequences(ansi) == "[1/3] Downloading ok");
+
+  // 3. dnf5 install transcript
+  {
+    lpkg::DnfOutputParser parser;
+    parser.reset(lpkg::PackageAction::Install, true);
+    CHECK(parser.progress().stage == lpkg::DnfStage::Authenticating);
+
+    double prevOverall = -1.0;
+    auto checkMono = [&]() {
+      double cur = parser.progress().overallProgress;
+      if (cur >= 0.0) {
+        CHECK(cur >= prevOverall - 1e-9);
+        prevOverall = cur;
+      }
+    };
+
+    parser.feedChunk(std::string(lpkg::DnfOutputParser::kSudoPromptSentinel) +
+                     "\n");
+    CHECK(parser.progress().recentLog.empty());
+
+    parser.feedChunk("Updating and loading repositories:\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::LoadingMetadata);
+    checkMono();
+
+    parser.feedChunk("Repositories loaded.\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Resolving);
+    checkMono();
+
+    parser.feedChunk("Installing:\n");
+    parser.feedChunk("Installing dependencies:\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Resolving);
+
+    parser.feedChunk("Downloading Packages:\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Downloading);
+    checkMono();
+
+    parser.feedChunk(
+        "\x1b[32m[1/3]\x1b[0m logical-ai-1.0.0-1.fc45.x86_64   40% | 1.2 MiB/s\r");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Downloading);
+    CHECK(parser.progress().completedItems == 1);
+    CHECK(parser.progress().totalItems == 3);
+    CHECK(parser.progress().currentItem.find("logical-ai") != std::string::npos);
+    checkMono();
+
+    parser.feedChunk("[1/1] Verify package files   100%\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Verifying);
+    checkMono();
+
+    parser.feedChunk("Running transaction\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Preparing);
+    checkMono();
+
+    parser.feedChunk("[1/5] Prepare transaction   100%\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Preparing);
+    checkMono();
+
+    parser.feedChunk("[3/5] Installing logical-ai-1.0.0-1.fc45.x86_64   100%\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Installing);
+    CHECK(parser.progress().completedItems == 3);
+    CHECK(parser.progress().totalItems == 5);
+    CHECK(parser.progress().currentItem.find("logical-ai") != std::string::npos);
+    checkMono();
+
+    parser.feedChunk(
+        "Running post-install scriptlet: logical-ai-1.0.0-1.fc45.x86_64\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::RunningScriptlets);
+    checkMono();
+
+    parser.feedChunk("[5/5] Cleanup logical-ai-1.0.0-1.fc45.x86_64   100%\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Cleanup);
+    checkMono();
+
+    parser.feedChunk("Complete!\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Completed);
+    CHECK(std::abs(parser.progress().overallProgress - 1.0) < 1e-6);
+
+    parser.finish(0);
+    CHECK(parser.progress().stage == lpkg::DnfStage::Completed);
+    for (const auto &line : parser.progress().recentLog) {
+      CHECK(line.find(lpkg::DnfOutputParser::kSudoPromptSentinel) ==
+            std::string::npos);
+    }
+  }
+
+  // 4. dnf5 remove transcript (summary header must NOT trigger Removing early)
+  {
+    lpkg::DnfOutputParser parser;
+    parser.reset(lpkg::PackageAction::Remove, false);
+    parser.feedChunk("Transaction Summary:\n");
+    parser.feedChunk("Removing:\n");
+    parser.feedChunk("Removing unused dependencies:\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Resolving);
+
+    parser.feedChunk("Running transaction\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Preparing);
+
+    parser.feedChunk("[1/2] Removing logical-ai-1.0.0-1.fc45.x86_64   100%\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Removing);
+    CHECK(parser.progress().completedItems == 1);
+    CHECK(parser.progress().totalItems == 2);
+
+    parser.feedChunk("Complete!\n");
+    parser.finish(0);
+    CHECK(parser.progress().stage == lpkg::DnfStage::Completed);
+    CHECK(std::abs(parser.progress().overallProgress - 1.0) < 1e-6);
+  }
+
+  // 5. dnf4 transcript
+  {
+    lpkg::DnfOutputParser parser;
+    parser.reset(lpkg::PackageAction::Install, false);
+    parser.feedChunk("Downloading Packages:\n");
+    parser.feedChunk("(1/2): logical-ai-1.0.0.rpm   50%\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Downloading);
+    CHECK(parser.progress().completedItems == 1);
+    CHECK(parser.progress().totalItems == 2);
+
+    parser.feedChunk("Running transaction\n");
+    parser.feedChunk("  Preparing        :   1/1\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Preparing);
+
+    parser.feedChunk("  Installing       : logical-ai-1.0.0.x86_64   1/2\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Installing);
+
+    parser.feedChunk("  Erasing          : old-pkg-0.9.x86_64   2/2\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Removing);
+
+    parser.feedChunk("  Verifying        : logical-ai-1.0.0.x86_64   1/2\n");
+    CHECK(parser.progress().stage == lpkg::DnfStage::Cleanup);
+
+    parser.feedChunk("Complete!\n");
+    parser.finish(0);
+    CHECK(parser.progress().stage == lpkg::DnfStage::Completed);
+  }
+
+  // 6. Auth failure & package-not-found error cases
+  {
+    lpkg::DnfOutputParser parser;
+    parser.reset(lpkg::PackageAction::Install, true);
+    parser.feedChunk("Sorry, try again.\n");
+    parser.feedChunk("sudo: 1 incorrect password attempt\n");
+    parser.finish(1);
+    CHECK(parser.progress().stage == lpkg::DnfStage::Failed);
+    CHECK(parser.progress().authFailed);
+  }
+  {
+    lpkg::DnfOutputParser parser;
+    parser.reset(lpkg::PackageAction::Install, false);
+    parser.feedChunk("No matches found for \"logical-ai\".\n");
+    parser.finish(1);
+    CHECK(parser.progress().stage == lpkg::DnfStage::Failed);
+    CHECK(!parser.progress().authFailed);
+    CHECK(parser.progress().errorMessage.find("No matches found") !=
+          std::string::npos);
+  }
+
+  // 7. End-to-end async PackageManager test with /bin/sh hooks over real PTY + eventfd
+  {
+    std::string dir = "/tmp/lpkg_test_" + std::to_string(getpid());
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    std::string markerFile = dir + "/installed";
+    std::string argvFile = dir + "/argv.txt";
+    std::string checkScript = dir + "/check.sh";
+    std::string probeScript = dir + "/probe.sh";
+    std::string actionScript = dir + "/action.sh";
+
+    auto writeExec = [](const std::string &path, const std::string &body) {
+      FILE *fp = std::fopen(path.c_str(), "w");
+      CHECK(fp != nullptr);
+      std::fwrite(body.data(), 1, body.size(), fp);
+      std::fclose(fp);
+      fs::permissions(path,
+                      fs::perms::owner_all | fs::perms::group_read |
+                          fs::perms::group_exec | fs::perms::others_read |
+                          fs::perms::others_exec);
+    };
+
+    writeExec(checkScript,
+              "#!/bin/sh\n"
+              "if [ -f \"" + markerFile + "\" ]; then\n"
+              "  echo \"1.2.3-1.fc45\"\n"
+              "  exit 0\n"
+              "fi\n"
+              "exit 1\n");
+    writeExec(probeScript, "#!/bin/sh\nexit 1\n");
+    writeExec(
+        actionScript,
+        "#!/bin/sh\n"
+        "ACTION=\"$1\"\n"
+        "printf '%s\\n' \"$*\" > \"" + argvFile + "\"\n"
+        "echo \"" + std::string(lpkg::DnfOutputParser::kSudoPromptSentinel) + "\"\n"
+        "IFS= read -r PWD_IN\n"
+        "if [ \"$PWD_IN\" != \"secret-pass\" ]; then\n"
+        "  echo \"Sorry, try again.\"\n"
+        "  echo \"sudo: 1 incorrect password attempt\"\n"
+        "  exit 1\n"
+        "fi\n"
+        "if [ \"$ACTION\" = \"install\" ]; then\n"
+        "  echo \"Updating and loading repositories:\"\n"
+        "  sleep 0.05\n"
+        "  echo \"Repositories loaded.\"\n"
+        "  echo \"Downloading Packages:\"\n"
+        "  echo \"[1/2] logical-ai-1.2.3-1.fc45.x86_64   50%\"\n"
+        "  sleep 0.08\n"
+        "  echo \"Running transaction\"\n"
+        "  echo \"[1/2] Installing logical-ai-1.2.3-1.fc45.x86_64   100%\"\n"
+        "  touch \"" + markerFile + "\"\n"
+        "  echo \"Complete!\"\n"
+        "else\n"
+        "  echo \"Transaction Summary:\"\n"
+        "  echo \"Removing:\"\n"
+        "  echo \"Running transaction\"\n"
+        "  echo \"[1/1] Removing logical-ai-1.2.3-1.fc45.x86_64   100%\"\n"
+        "  sleep 0.05\n"
+        "  rm -f \"" + markerFile + "\"\n"
+        "  echo \"Complete!\"\n"
+        "fi\n"
+        "exit 0\n");
+
+    lpkg::PackageManager pm;
+    lpkg::CommandHooks hooks;
+    hooks.buildCheckCommand = [checkScript](const std::string &) {
+      return std::vector<std::string>{checkScript};
+    };
+    hooks.buildSudoProbeCommand = [probeScript]() {
+      return std::vector<std::string>{probeScript};
+    };
+    hooks.buildActionCommand = [actionScript](lpkg::PackageAction action,
+                                              const std::string &pkg, bool) {
+      return std::vector<std::string>{
+          actionScript,
+          action == lpkg::PackageAction::Install ? "install" : "remove", pkg};
+    };
+    pm.setCommandHooks(std::move(hooks));
+
+    bool sawDownloadStage = false;
+    bool sawRemoveStage = false;
+    pm.onStateChanged = [&](const std::string &pkg) {
+      auto st = pm.stateFor(pkg);
+      if (st.isBusy() && st.progress.stage == lpkg::DnfStage::Downloading)
+        sawDownloadStage = true;
+      if (st.isBusy() && st.progress.stage == lpkg::DnfStage::Removing)
+        sawRemoveStage = true;
+    };
+
+    auto waitUntil = [&](auto pred) {
+      int fd = pm.wakeupFd();
+      for (int i = 0; i < 100; ++i) {
+        pm.processEvents();
+        if (pred())
+          return true;
+        pollfd pfd{fd, POLLIN, 0};
+        poll(&pfd, 1, 50);
+      }
+      pm.processEvents();
+      return pred();
+    };
+
+    // Initial check -> NotInstalled
+    pm.checkInstalled("logical-ai");
+    CHECK(waitUntil([&]() {
+      return pm.stateFor("logical-ai").status ==
+             lpkg::PackageStatus::NotInstalled;
+    }));
+    CHECK(!pm.stateFor("logical-ai").passwordlessSudo);
+
+    // Wrong password -> lastAuthFailed == true, remains NotInstalled
+    CHECK(pm.install("logical-ai", "wrong-pass"));
+    CHECK(waitUntil([&]() { return !pm.stateFor("logical-ai").isBusy(); }));
+    CHECK(pm.stateFor("logical-ai").lastAuthFailed);
+    CHECK(pm.stateFor("logical-ai").status == lpkg::PackageStatus::NotInstalled);
+
+    // Valid password -> install succeeds, intermediate Downloading stage seen, password NOT in argv
+    CHECK(pm.install("logical-ai", "secret-pass"));
+    CHECK(waitUntil([&]() { return !pm.stateFor("logical-ai").isBusy(); }));
+    CHECK(sawDownloadStage);
+    CHECK(!pm.stateFor("logical-ai").lastAuthFailed);
+    CHECK(pm.stateFor("logical-ai").status == lpkg::PackageStatus::Installed);
+    CHECK(pm.stateFor("logical-ai").installedVersion == "1.2.3-1.fc45");
+    {
+      FILE *fp = std::fopen(argvFile.c_str(), "r");
+      CHECK(fp != nullptr);
+      char buf[256]{};
+      size_t n = std::fread(buf, 1, sizeof(buf) - 1, fp);
+      std::fclose(fp);
+      std::string argvStr(buf, n);
+      CHECK(argvStr.find("secret-pass") == std::string::npos);
+    }
+
+    // Valid password -> bidirectional remove transitions Installed -> Removing -> NotInstalled
+    CHECK(pm.remove("logical-ai", "secret-pass"));
+    CHECK(waitUntil([&]() { return !pm.stateFor("logical-ai").isBusy(); }));
+    CHECK(sawRemoveStage);
+    CHECK(pm.stateFor("logical-ai").status == lpkg::PackageStatus::NotInstalled);
+    CHECK(pm.stateFor("logical-ai").installedVersion.empty());
+
+    fs::remove_all(dir, ec);
+  }
+
+  std::cout << "[PASS] testLogicalPkgEngine\n";
+}
+
 void testSidebarLeftSnapshots() {
   lbar::BarServices svc;
   setupRefBarFixture(svc, true);
@@ -1556,10 +1882,10 @@ void testSidebarLeftSnapshots() {
   cfg.policyWeeb = 1;
 
   auto snapSl = [&](const std::string &file, lbar::sl::SidebarLeftViewState &vs,
-                    int w = 460, int h = 1000) {
+                    int w = 460, int h = 1000, uint64_t nowMs = 0) {
     auto *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
     cairo_t *cr = cairo_create(surf);
-    lbar::sl::renderSidebarLeft(cr, svc, w, h, vs, 0);
+    lbar::sl::renderSidebarLeft(cr, svc, w, h, vs, nowMs);
     cairo_destroy(cr);
     CHECK(countOpaquePixels(surf) > 50000);
     CHECK(!vs.hits.empty());
@@ -1567,8 +1893,13 @@ void testSidebarLeftSnapshots() {
     cairo_surface_destroy(surf);
   };
 
-  // 1. Intelligence placeholder tab (460px)
+  // 1a. Intelligence tab — Not installed (offers Install)
   {
+    lpkg::PackageState st;
+    st.packageName = "logical-ai";
+    st.status = lpkg::PackageStatus::NotInstalled;
+    svc.packages.setSnapshotState("logical-ai", st);
+
     lbar::sl::SidebarLeftViewState vs;
     snapSl("sidebar_left_intelligence.png", vs);
     CHECK(vs.tabs.size() == 3);
@@ -1577,10 +1908,123 @@ void testSidebarLeftSnapshots() {
       CHECK(hz.kind == lbar::sl::SlHitKind::Card ||
             hz.kind == lbar::sl::SlHitKind::TopTab);
     }
+    CHECK(vs.aiPkgView.hitCount() > 0);
+    // Idle nextWakeupMs must be UINT64_MAX
+    CHECK(vs.aiPkgView.nextWakeupMs(1000, st, false) ==
+          std::numeric_limits<uint64_t>::max());
+  }
+
+  // 1b. Intelligence tab — Inline sudo password prompt
+  {
+    lpkg::PackageState st;
+    st.packageName = "logical-ai";
+    st.status = lpkg::PackageStatus::NotInstalled;
+    svc.packages.setSnapshotState("logical-ai", st);
+
+    lbar::sl::SidebarLeftViewState vs;
+    vs.aiPkgView.openPromptForSnapshot(lpkg::PackageAction::Install,
+                                       "hunter2pass", false);
+    snapSl("sidebar_left_intelligence_password.png", vs, 460, 1000, 0);
+    CHECK(vs.aiPkgView.nextWakeupMs(1000, st, false) <= 530);
+  }
+
+  // 1c. Intelligence tab — Installing (loading indicator + dnf stage + progress + pipeline pills)
+  {
+    lpkg::PackageState st;
+    st.packageName = "logical-ai";
+    st.status = lpkg::PackageStatus::NotInstalled;
+    st.activeAction = lpkg::PackageAction::Install;
+    st.progress.stage = lpkg::DnfStage::Downloading;
+    st.progress.stageText = "Downloading packages";
+    st.progress.currentItem = "logical-ai-1.2.3-1.fc45.x86_64";
+    st.progress.detailLine =
+        "[2/5] logical-ai-1.2.3-1.fc45.x86_64   64% | 4.8 MiB/s";
+    st.progress.completedItems = 2;
+    st.progress.totalItems = 5;
+    st.progress.stageProgress = 0.64;
+    st.progress.overallProgress = 0.46;
+    st.progress.recentLog = {
+        "Updating and loading repositories:",
+        "Repositories loaded.",
+        "Downloading Packages:",
+        "[1/5] liblogical-core-1.0.0-1.fc45.x86_64   100%",
+        "[2/5] logical-ai-1.2.3-1.fc45.x86_64   64% | 4.8 MiB/s",
+    };
+    svc.packages.setSnapshotState("logical-ai", st);
+
+    lbar::sl::SidebarLeftViewState vs;
+    vs.aiPkgView.tick(1200, st);
+    snapSl("sidebar_left_intelligence_installing.png", vs, 460, 1000, 1200);
+    CHECK(vs.aiPkgView.nextWakeupMs(1200, st, true) <= 50);
+  }
+
+  // 1d. Intelligence tab — Installed (version badge + Remove button)
+  {
+    lpkg::PackageState st;
+    st.packageName = "logical-ai";
+    st.status = lpkg::PackageStatus::Installed;
+    st.installedVersion = "1.2.3-1.fc45";
+    svc.packages.setSnapshotState("logical-ai", st);
+
+    lbar::sl::SidebarLeftViewState vs;
+    snapSl("sidebar_left_intelligence_installed.png", vs);
+    CHECK(vs.aiPkgView.hitCount() > 0);
+  }
+
+  // 1e. Intelligence tab — Removing (loading indicator + Removing packages stage)
+  {
+    lpkg::PackageState st;
+    st.packageName = "logical-ai";
+    st.status = lpkg::PackageStatus::Installed;
+    st.installedVersion = "1.2.3-1.fc45";
+    st.activeAction = lpkg::PackageAction::Remove;
+    st.progress.stage = lpkg::DnfStage::Removing;
+    st.progress.stageText = "Removing packages";
+    st.progress.currentItem = "logical-ai-1.2.3-1.fc45.x86_64";
+    st.progress.completedItems = 1;
+    st.progress.totalItems = 2;
+    st.progress.stageProgress = 0.5;
+    st.progress.overallProgress = 0.64;
+    st.progress.recentLog = {
+        "Transaction Summary:",
+        "Removing:",
+        "Running transaction",
+        "[1/2] Removing logical-ai-1.2.3-1.fc45.x86_64",
+    };
+    svc.packages.setSnapshotState("logical-ai", st);
+
+    lbar::sl::SidebarLeftViewState vs;
+    vs.aiPkgView.tick(800, st);
+    snapSl("sidebar_left_intelligence_removing.png", vs, 460, 1000, 800);
+  }
+
+  // 1f. Intelligence tab — Error banner + expanded DNF log
+  {
+    lpkg::PackageState st;
+    st.packageName = "logical-ai";
+    st.status = lpkg::PackageStatus::NotInstalled;
+    st.lastError = "No matches found for \"logical-ai\".";
+    st.progress.stage = lpkg::DnfStage::Failed;
+    st.progress.recentLog = {
+        "Updating and loading repositories:",
+        "Repositories loaded.",
+        "Failed to resolve the transaction:",
+        "No matches found for \"logical-ai\".",
+    };
+    svc.packages.setSnapshotState("logical-ai", st);
+
+    lbar::sl::SidebarLeftViewState vs;
+    vs.aiPkgView.setShowDetailsLogForSnapshot(true);
+    snapSl("sidebar_left_intelligence_error.png", vs);
   }
 
   // 2. Extended width (750px)
   {
+    lpkg::PackageState st;
+    st.packageName = "logical-ai";
+    st.status = lpkg::PackageStatus::NotInstalled;
+    svc.packages.setSnapshotState("logical-ai", st);
+
     lbar::sl::SidebarLeftViewState vs;
     vs.extended = true;
     snapSl("sidebar_left_extended.png", vs, 750, 1000);
@@ -1820,6 +2264,7 @@ void testSessionScreenSnapshot() {
 
 int main() {
   testCoreHelpers();
+  testLogicalPkgEngine();
   testBarSnapshotsAndRefCompare();
   testPopupSnapshots();
   testSidebarRightSnapshots();

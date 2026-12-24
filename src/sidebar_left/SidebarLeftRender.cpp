@@ -25,35 +25,6 @@ void pushHit(SidebarLeftViewState &vs, SlHitKind kind, const Rect &r,
   vs.hits.push_back({kind, r, index, strData, animId});
 }
 
-void drawIntelligencePlaceholder(cairo_t *cr, const BarServices &svc,
-                                 const Rect &area) {
-  const auto &ap = svc.cfg.appearance();
-  double cx = area.x + area.w * 0.5;
-  double cy = area.y + area.h * 0.5;
-  ui::drawMaterialShape(cr, ui::MaterialShapeKind::PixelCircle, cx, cy - 30.0,
-                        80.0, ap.colors.colSecondaryContainer);
-  ui::drawSymbol(cr, "neurology", 56.0, ap.colors.colOnSecondaryContainer, cx,
-                 cy - 30.0, 1.0);
-
-  ui::UiTextOptions tOpts;
-  tOpts.family = ap.fontFamily.title;
-  tOpts.sizePx = 19.0;
-  tOpts.weight = 500;
-  tOpts.align = ui::Align::Center;
-  ui::drawUiText(cr, "Logical AI", ap.m3.m3outline,
-                 Rect{area.x + 20.0, cy + 18.0, area.w - 40.0, 26.0}, tOpts);
-
-  ui::UiTextOptions dOpts;
-  dOpts.family = ap.fontFamily.main;
-  dOpts.sizePx = ap.fontSize.small;
-  dOpts.weight = 400;
-  dOpts.align = ui::Align::Center;
-  dOpts.wrap = true;
-  dOpts.maxLines = 3;
-  ui::drawUiText(cr, "Use the new Logical AI module", ap.m3.m3outline,
-                 Rect{area.x + 24.0, cy + 48.0, area.w - 48.0, 48.0}, dOpts);
-}
-
 void drawTranslator(cairo_t *cr, const BarServices &svc, const Rect &area,
                     SidebarLeftViewState &vs) {
   const auto &ap = svc.cfg.appearance();
@@ -322,7 +293,7 @@ std::vector<SlTabKind> computeSidebarLeftTabs(const BarConfig &cfg) {
 }
 
 void renderSidebarLeft(cairo_t *cr, const BarServices &svc, int winW, int winH,
-                       SidebarLeftViewState &vs, uint64_t) {
+                       SidebarLeftViewState &vs, uint64_t nowMs) {
   const auto &cfg = svc.cfg.config();
   const auto &ap = svc.cfg.appearance();
   vs.hits.clear();
@@ -447,7 +418,9 @@ void renderSidebarLeft(cairo_t *cr, const BarServices &svc, int winW, int winH,
 
   SlTabKind cur = vs.tabs[vs.activeTabIndex];
   if (cur == SlTabKind::Intelligence) {
-    drawIntelligencePlaceholder(cr, svc, content);
+    vs.aiPkgView.render(
+        cr, ap, content,
+        svc.packages.stateFor(vs.aiPkgView.spec().packageName), nowMs);
   } else if (cur == SlTabKind::Translator) {
     drawTranslator(cr, svc, content, vs);
   } else {

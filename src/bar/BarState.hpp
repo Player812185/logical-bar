@@ -23,6 +23,8 @@
 #include "services/TranslatorService.hpp"
 #include "services/WeatherService.hpp"
 
+#include <logical-pkg/LogicalPkg.hpp>
+
 #include <ctime>
 #include <functional>
 #include <string>
@@ -74,6 +76,7 @@ struct BarServices {
   TimerService timers;
   QuickToggleService quickToggles;
   TranslatorService translator;
+  lpkg::PackageManager packages;
   GlobalBarState state;
 
   BarServices();

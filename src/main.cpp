@@ -293,6 +293,7 @@ int main(int argc, char **argv) {
     int recFd = svc.recording.inotifyFd();
     int notifFd = svc.notifications.inotifyFd();
     int runnerFd = svc.runner.wakeupFd();
+    int pkgFd = svc.packages.wakeupFd();
     int trayFd = svc.tray.busFd();
     int specFd = svc.spectrum.fd();
     int qtFd = svc.quickToggles.inotifyFd();
@@ -309,6 +310,7 @@ int main(int argc, char **argv) {
     addFd(recFd);
     addFd(notifFd);
     addFd(runnerFd);
+    addFd(pkgFd);
     addFd(trayFd);
     addFd(specFd);
     addFd(qtFd);
@@ -347,6 +349,8 @@ int main(int argc, char **argv) {
             svc.quickToggles.processInotifyEvents();
           else if (p.fd == runnerFd)
             svc.runner.processCompleted();
+          else if (p.fd == pkgFd)
+            svc.packages.processEvents();
         }
       }
     }

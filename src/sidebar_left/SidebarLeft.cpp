@@ -31,6 +31,7 @@ SidebarLeft::SidebarLeft(WaylandApp &wl, BarServices &svc)
     layerSurface_.requestFrame();
   };
   xdgWindow_.onClosed = [this]() { close(); };
+  vs_.aiPkgView.onRequestRedraw = [this]() { requestRedraw(); };
 }
 
 SidebarLeft::~SidebarLeft() { destroyActiveSurfaces(); }
@@ -154,6 +155,7 @@ void SidebarLeft::switchTab(int nextTab) {
     return;
   vs_.activeTabIndex = nextTab;
   setLangDialogOpen(false);
+  vs_.aiPkgView.resetPrompt();
   uint64_t now = steadyNowMs();
   if (nextTab < static_cast<int>(vs_.lastTabRects.size())) {
     double relLeft = vs_.lastTabRects[nextTab].x - vs_.lastToolbarBarRect.x;
@@ -196,6 +198,8 @@ void SidebarLeft::open() {
   vs_.langDialogFrac = langDialogAnim_.value();
   langScrollAnim_.setImmediate(vs_.langScrollY);
   tabIndInit_ = false;
+  if (!svc_.packages.stateFor(vs_.aiPkgView.spec().packageName).isBusy())
+    svc_.packages.checkInstalled(vs_.aiPkgView.spec().packageName, false);
 
   if (vs_.detached) {
     if (!xdgWindow_.isCreated())
@@ -218,6 +222,7 @@ void SidebarLeft::close() {
   open_ = false;
   svc_.state.sidebarLeftOpen = false;
   vs_.showLangDialog = false;
+  vs_.aiPkgView.resetPrompt();
   vs_.hoverAnims.clear();
   langDialogAnim_.setImmediate(0.0);
   vs_.langDialogFrac = 0.0;
@@ -347,25 +352,44 @@ void SidebarLeft::tick(uint64_t nowMs) {
   if (vs_.hoverAnims.tick(nowMs, open_))
     dirty = true;
 
+  if (!vs_.tabs.empty() && vs_.activeTabIndex >= 0 &&
+      vs_.activeTabIndex < static_cast<int>(vs_.tabs.size()) &&
+      vs_.tabs[vs_.activeTabIndex] == SlTabKind::Intelligence) {
+    if (vs_.aiPkgView.tick(
+            nowMs, svc_.packages.stateFor(vs_.aiPkgView.spec().packageName))) {
+      dirty = true;
+    }
+  }
+
   if (dirty) {
     requestRedraw();
     updateInputRect();
   }
 }
 
-uint64_t SidebarLeft::nextWakeupMs(uint64_t) const {
+uint64_t SidebarLeft::nextWakeupMs(uint64_t nowMs) const {
   if (!open_)
     return std::numeric_limits<uint64_t>::max();
+  bool pending =
+      vs_.detached ? xdgWindow_.isFramePending() : layerSurface_.isFramePending();
+  uint64_t wake = std::numeric_limits<uint64_t>::max();
   if ((!vs_.detached && widthAnim_.running()) || tabLeft1_.running() ||
       tabLeft2_.running() || tabRight1_.running() || tabRight2_.running() ||
       langDialogAnim_.running() || langScrollAnim_.running() ||
       targetLangAnim_.running() || sourceLangAnim_.running() ||
       vs_.hoverAnims.running()) {
-    bool pending =
-        vs_.detached ? xdgWindow_.isFramePending() : layerSurface_.isFramePending();
-    return pending ? 50 : 0;
+    wake = pending ? 50 : 0;
   }
-  return std::numeric_limits<uint64_t>::max();
+  if (!vs_.tabs.empty() && vs_.activeTabIndex >= 0 &&
+      vs_.activeTabIndex < static_cast<int>(vs_.tabs.size()) &&
+      vs_.tabs[vs_.activeTabIndex] == SlTabKind::Intelligence) {
+    wake = std::min(
+        wake, vs_.aiPkgView.nextWakeupMs(
+                  nowMs,
+                  svc_.packages.stateFor(vs_.aiPkgView.spec().packageName),
+                  pending));
+  }
+  return wake;
 }
 
 void SidebarLeft::requestRedraw() {
@@ -403,13 +427,29 @@ void SidebarLeft::handleMotion(double x, double y) {
   vs_.hoverAnims.setHovered(hit.animId, now);
   bool changed = (hit.animId != lastHoverAnimId_);
   lastHoverAnimId_ = hit.animId;
+  CursorKind cursor = CursorKind::Default;
   if (hit.kind == SlHitKind::TransInput)
-    wl_.setCursor(CursorKind::IBeam);
+    cursor = CursorKind::IBeam;
   else if (hit.kind != SlHitKind::None && hit.kind != SlHitKind::Card &&
            hit.kind != SlHitKind::LangDialogScrim)
-    wl_.setCursor(CursorKind::Pointer);
-  else
-    wl_.setCursor(CursorKind::Default);
+    cursor = CursorKind::Pointer;
+
+  bool onAiTab = !vs_.tabs.empty() && vs_.activeTabIndex >= 0 &&
+                 vs_.activeTabIndex < static_cast<int>(vs_.tabs.size()) &&
+                 vs_.tabs[vs_.activeTabIndex] == SlTabKind::Intelligence;
+  if (onAiTab && hit.kind != SlHitKind::TopTab) {
+    bool pkgHoverChanged = false;
+    CursorKind pkgCur =
+        vs_.aiPkgView.handleMotion(x, y, now, pkgHoverChanged);
+    if (pkgHoverChanged)
+      changed = true;
+    if (pkgCur != CursorKind::Default)
+      cursor = pkgCur;
+  } else if (onAiTab) {
+    vs_.aiPkgView.handleLeave(now);
+  }
+
+  wl_.setCursor(cursor);
   // Hover animations are driven by tick(); only redraw when state changed.
   if (changed)
     requestRedraw();
@@ -417,7 +457,9 @@ void SidebarLeft::handleMotion(double x, double y) {
 
 void SidebarLeft::handleLeave() {
   lastHoverAnimId_ = 0;
-  vs_.hoverAnims.onPointerLeave(steadyNowMs());
+  uint64_t now = steadyNowMs();
+  vs_.hoverAnims.onPointerLeave(now);
+  vs_.aiPkgView.handleLeave(now);
   wl_.setCursor(CursorKind::Default);
   requestRedraw();
 }
@@ -426,13 +468,29 @@ void SidebarLeft::handleButton(uint32_t btn, bool pressed, double x, double y) {
   if (btn != BTN_LEFT)
     return;
   uint64_t now = steadyNowMs();
+  bool onAiTab = !vs_.tabs.empty() && vs_.activeTabIndex >= 0 &&
+                 vs_.activeTabIndex < static_cast<int>(vs_.tabs.size()) &&
+                 vs_.tabs[vs_.activeTabIndex] == SlTabKind::Intelligence;
   if (!pressed) {
     vs_.hoverAnims.setPressed(0, false, now);
+    if (onAiTab) {
+      vs_.aiPkgView.handleButton(
+          btn, false, x, y, svc_.packages,
+          svc_.packages.stateFor(vs_.aiPkgView.spec().packageName), now);
+    }
     requestRedraw();
     return;
   }
   auto hit = hitTestSidebarLeft(vs_, x, y);
   vs_.hoverAnims.setPressed(hit.animId, true, now);
+  if (onAiTab && hit.kind != SlHitKind::TopTab) {
+    if (vs_.aiPkgView.handleButton(
+            btn, true, x, y, svc_.packages,
+            svc_.packages.stateFor(vs_.aiPkgView.spec().packageName), now)) {
+      requestRedraw();
+      return;
+    }
+  }
   switch (hit.kind) {
   case SlHitKind::TopTab:
     switchTab(hit.index);
@@ -512,6 +570,19 @@ void SidebarLeft::handleAxis(double, double dy) {
 
 void SidebarLeft::handleKey(uint32_t keysym, uint32_t mods,
                             const std::string &utf8) {
+  bool onAiTab = !vs_.tabs.empty() && vs_.activeTabIndex >= 0 &&
+                 vs_.activeTabIndex < static_cast<int>(vs_.tabs.size()) &&
+                 vs_.tabs[vs_.activeTabIndex] == SlTabKind::Intelligence;
+  if (onAiTab && vs_.aiPkgView.isPromptOpen()) {
+    if (vs_.aiPkgView.handleKey(
+            keysym, mods, utf8, svc_.packages,
+            svc_.packages.stateFor(vs_.aiPkgView.spec().packageName),
+            steadyNowMs())) {
+      requestRedraw();
+      return;
+    }
+  }
+
   if (keysym == XKB_KEY_Escape) {
     if (vs_.showLangDialog) {
       setLangDialogOpen(false);

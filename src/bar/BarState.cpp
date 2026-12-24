@@ -63,6 +63,8 @@ void BarServices::initAll() {
     if (onAnyChanged)
       onAnyChanged();
   };
+  packages.onStateChanged = [notify](const std::string &) { notify(); };
+  packages.checkInstalled("logical-ai");
   resources.onUpdated = notify;
   todo.onChanged = notify;
   recording.onChanged = notify;

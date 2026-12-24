@@ -54,6 +54,8 @@ add_wayland_protocol(xdg-output-unstable-v1)
 add_wayland_protocol(viewporter)
 add_wayland_protocol(fractional-scale-v1)
 
+add_subdirectory(libs/logical-pkg)
+
 add_library(logical_bar_core STATIC
     ${PROTO_SRCS}
     ${PROTO_HDRS}
@@ -63,6 +65,7 @@ add_library(logical_bar_core STATIC
     src/wayland/WaylandApp.cpp
     src/ui/BarPrimitives.cpp
     src/ui/TextFieldController.cpp
+    src/ui/PackageManagerView.cpp
     src/services/ProcessRunner.cpp
     src/services/SystemInfoService.cpp
     src/services/ResourceUsageService.cpp
@@ -117,6 +120,7 @@ target_compile_options(logical_bar_core PRIVATE
 
 target_link_libraries(logical_bar_core PUBLIC
     logical-ui::logical-ui
+    logical-pkg::logical-pkg
     PkgConfig::WAYLAND_CLIENT
     PkgConfig::XKBCOMMON
     PkgConfig::LIBSYSTEMD
