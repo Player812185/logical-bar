@@ -5,33 +5,18 @@
 #include "ui/BarPrimitives.hpp"
 #include "ui/TextFieldController.hpp"
 
-#include <logical-ui/LogicalUI.hpp>
-
 #include <cairo/cairo.h>
-#include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace lbar::sl {
 
-enum class SlTabKind { Intelligence, Translator, Anime, Empty };
+enum class SlTabKind { Intelligence, Translator, Anime };
 
 enum class SlHitKind {
   None,
   Card,
   TopTab,
-  AiMsgRegen,
-  AiMsgCopy,
-  AiMsgToggleMd,
-  AiMsgDelete,
-  AiMsgThinkToggle,
-  AiAttachRemove,
-  AiSuggestion,
-  AiInput,
-  AiSend,
-  AiCmdSlash,
-  AiCmdClear,
   TransTargetBtn,
   TransSourceBtn,
   TransCopy,
@@ -57,12 +42,6 @@ inline int slAnimId(SlHitKind kind, int index = 0) {
   return ((static_cast<int>(kind) & 0x7f) << 20) + 1 + idx;
 }
 
-struct CachedMdEntry {
-  std::string source;
-  double width = 0.0;
-  std::unique_ptr<lui::MarkdownDoc> doc;
-};
-
 struct SidebarLeftViewState {
   int activeTabIndex = 0;
   bool extended = false;
@@ -74,20 +53,12 @@ struct SidebarLeftViewState {
   bool hasTabIndicator = false;
   double tabIndicatorRelX = 0.0;
   double tabIndicatorW = 0.0;
-  double statusScrollFrac = 0.0;
-  bool statusScrollAnimating = false;
   double langDialogFrac = 0.0;
   bool langDialogAnimating = false;
   std::string prevTargetLang;
   double targetLangSwitchFrac = 1.0;
   std::string prevSourceLang;
   double sourceLangSwitchFrac = 1.0;
-
-  ui::TextFieldController aiInput;
-  int selectedSuggestion = 0;
-  double aiScrollY = 0.0;
-  double aiMaxScroll = 0.0;
-  bool focusAiInput = true;
 
   ui::TextFieldController transInput;
   bool showLangDialog = false;
@@ -98,11 +69,9 @@ struct SidebarLeftViewState {
   Rect cardRect{};
   Rect lastToolbarBarRect{};
   std::vector<Rect> lastTabRects;
-  Rect aiListRect{};
   Rect langListRect{};
   std::vector<SlTabKind> tabs;
   std::vector<SlHitZone> hits;
-  std::unordered_map<int, CachedMdEntry> mdCache;
   ui::HoverAnimSet hoverAnims;
 };
 

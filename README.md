@@ -9,7 +9,7 @@ A pure C++20 desktop shell suite for Linux (Hyprland / Wayland), implementing a 
 - **Media Controls (`mediaControls`)** — Up to 3 active MPRIS players, cover-art adaptive colors with blurred backdrop, live wave visualizer, and draggable wavy seek bar.
 - **On-Screen Display (`osd`)** — Floating capsule anchored 8 px from the panel for volume, brightness, and gamma.
 - **Right Sidebar (`sidebarRight`)** — System row, brightness/gamma/volume/mic sliders, Android/Classic Quick Tiles (drag-and-drop edit mode + custom JSON tile manifests in `tiles.d/`), built-in dialogs (Wi-Fi, Bluetooth, Volume, Night Light, KDE Connect), grouped notifications, and a collapsible bottom section (Calendar, To Do, Pomodoro/Stopwatch).
-- **Left Sidebar (`sidebarLeft`)** — Dockable or detachable window (`460 ↔ 750 px`) with **Intelligence** (AI chat with `/` commands, collapsible `<think>` blocks, Markdown + LaTeX rendering), **Translator**, and optional **Anime** tab.
+- **Left Sidebar (`sidebarLeft`)** — Dockable or detachable window (`460 ↔ 750 px`) with **Intelligence** (placeholder directing users to the new Logical AI module), **Translator**, and optional **Anime** tab.
 
 ## Architecture
 
@@ -19,9 +19,9 @@ Everything is packaged into a single target set (`logical_bar_core` static libra
 |---|---|
 | `src/bar/` | Panel window, rendering, popups, shared `BarState` |
 | `src/sidebar_right/` | Quick panel, sliders, notifications, dialogs, calendar/todo/timer |
-| `src/sidebar_left/` | AI chat, translator, dockable/detachable surface |
+| `src/sidebar_left/` | Intelligence placeholder, translator, dockable/detachable surface |
 | `src/media/`, `src/osd/` | Media controls popup and OSD indicator |
-| `src/services/` | Hyprland, Audio, Brightness, Network, Bluetooth, Battery, MPRIS, Weather, SysTray, Notifications, AI, Translator, etc. |
+| `src/services/` | Hyprland, Audio, Brightness, Network, Bluetooth, Battery, MPRIS, Weather, SysTray, Notifications, Translator, etc. |
 | `src/ui/` | Custom widgets/primitives (`BarPrimitives`) and `TextFieldController` over `logical-ui` |
 | `src/core/`, `src/wayland/` | Config watching (`inotify`), IPC socket, Wayland layer shell & focus grab |
 
@@ -49,7 +49,7 @@ logical-bar --ipc "osd volume|brightness|gamma|hide"	Show or hide the OSD
 logical-bar --ipc "reload"	Reload config, theme, and tile manifests
 Keybindings
 Right Sidebar: Esc (dismiss/close), Ctrl+PageUp/PageDown (switch bottom tabs), N (new To Do item), Space/S (start/pause timer), R (reset), L (lap).
-Left Sidebar: Esc (dismiss/close), Ctrl+O (toggle width), Ctrl+P (pin exclusiveZone), Ctrl+D (detach/attach), Ctrl+Shift+O (clear chat), Ctrl+PageUp/PageDown (switch tabs), Tab/↑/↓ (autocomplete / commands), Enter/Shift+Enter (send/newline).
+Left Sidebar: Esc (dismiss/close), Ctrl+O (toggle width), Ctrl+P (pin exclusiveZone), Ctrl+D (detach/attach), Ctrl+PageUp/PageDown (switch tabs).
 Configuration
 /etc/logical-bar/config.json & /etc/logical-bar/tiles.d/*.json — system defaults
 ~/.config/illogical-impulse/config.json — primary user config

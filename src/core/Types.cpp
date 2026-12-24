@@ -649,7 +649,7 @@ void AppearancePalette::recompute(bool extraBackgroundTint,
                          : sizes.baseBarHeight;
   sizes.barCenterSideModuleWidth = barVerbose ? 360.0 : 140.0;
 
-  // Sync lui::Theme for lui::MarkdownDoc, lui::drawCard, etc.
+  // Sync lui::Theme for lui::drawCard, etc.
   luiTheme.m3 = m3;
   lui::ThemeConfig cfg;
   cfg.extraBackgroundTint = extraBackgroundTint;

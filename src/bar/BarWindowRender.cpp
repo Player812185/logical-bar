@@ -1004,13 +1004,6 @@ void renderBar(cairo_t *cr, BarServices &svc, const std::string &monitorName,
                      m.leftBtnRect.x + m.leftBtnRect.w * 0.5,
                      m.leftBtnRect.y + m.leftBtnRect.h * 0.5, 1.0);
     }
-
-    if (svc.state.leftAiPing) {
-      double dx = ix + 19.5 - 2.0;
-      double dy = iy + 19.5 - 2.0;
-      lui::drawRoundedRect(cr, dx - 4.0, dy - 4.0, 8.0, 8.0, 4.0,
-                           ap.colors.colTertiary);
-    }
   };
 
   auto drawActiveWindow = [&]() {

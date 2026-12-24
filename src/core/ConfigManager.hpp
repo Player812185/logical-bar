@@ -23,19 +23,6 @@ struct BarLayoutConfig {
                                     "sidebarRight"};
 };
 
-struct ExtraAiModel {
-  std::string apiFormat = "openai";
-  std::string description;
-  std::string endpoint;
-  std::string homepage;
-  std::string icon;
-  std::string keyGetLink;
-  std::string keyId;
-  std::string model;
-  std::string name;
-  bool requiresKey = true;
-};
-
 struct BarConfig {
   // policies
   int policyAi = 1;
@@ -170,13 +157,10 @@ struct BarConfig {
   bool quickSlidersShowVolume = true;
   bool quickSlidersShowBrightness = true;
 
-  // media / search / ai
+  // media / search
   bool mediaFilterDuplicatePlayers = true;
   std::string searchEngineBaseUrl = "https://www.google.com/search?q=";
   std::vector<std::string> searchExcludedSites = {"quora.com", "facebook.com"};
-  std::string aiSystemPrompt;
-  std::string aiTool = "functions";
-  std::vector<ExtraAiModel> aiExtraModels;
 
   // interactions / osd
   bool deadPixelWorkaround = false;
@@ -210,7 +194,6 @@ public:
   void setAntiFlashbang(bool enable);
   void setTranslatorLanguages(const std::string &source,
                               const std::string &target);
-  void setAiTool(const std::string &tool);
 
   int inotifyFd() const { return inotifyFd_; }
   void processInotifyEvents();

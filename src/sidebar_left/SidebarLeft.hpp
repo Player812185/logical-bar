@@ -48,8 +48,6 @@ private:
   void handleButton(uint32_t btn, bool pressed, double x, double y);
   void handleAxis(double dx, double dy);
   void handleKey(uint32_t keysym, uint32_t mods, const std::string &utf8);
-  void acceptAiSuggestion();
-  void submitAiInput();
 
   WaylandApp &wl_;
   BarServices &svc_;
@@ -64,14 +62,11 @@ private:
   SpringValue tabRight1_{0.0};
   SpringValue tabRight2_{0.0};
   SpringValue langDialogAnim_{0.0};
-  SpringValue statusScrollAnim_{0.0};
-  SpringValue aiScrollAnim_{0.0};
   SpringValue langScrollAnim_{0.0};
   SpringValue targetLangAnim_{1.0};
   SpringValue sourceLangAnim_{1.0};
   bool tabIndInit_ = false;
   int lastTabIdx_ = -1;
-  bool statusTargetScrolled_ = false;
 
   bool open_ = false;
   double pointerX_ = 0.0;

@@ -4,7 +4,6 @@
 #include "core/Types.hpp"
 #include "media/MediaControls.hpp"
 #include "osd/OnScreenDisplay.hpp"
-#include "services/AiChatService.hpp"
 #include "services/ProcessRunner.hpp"
 #include "sidebar_left/SidebarLeftRender.hpp"
 #include "sidebar_right/SidebarRightRender.hpp"
@@ -457,16 +456,6 @@ void testCoreHelpers() {
     CHECK(ov.size() == 1 && ov[0]->id == yaId);
   }
   {
-    CHECK(!lbar::AiChatService::isSafeChatName(""));
-    CHECK(!lbar::AiChatService::isSafeChatName("."));
-    CHECK(!lbar::AiChatService::isSafeChatName(".."));
-    CHECK(!lbar::AiChatService::isSafeChatName("../secret"));
-    CHECK(!lbar::AiChatService::isSafeChatName("a/b"));
-    CHECK(!lbar::AiChatService::isSafeChatName("a\\b"));
-    CHECK(!lbar::AiChatService::isSafeChatName(".hidden"));
-    CHECK(lbar::AiChatService::isSafeChatName("work_chat-1"));
-  }
-  {
     std::string largePayload(110000, 'X');
     largePayload += "\nEND";
     int code = -1;
@@ -719,7 +708,6 @@ void testBarSnapshotsAndRefCompare() {
     svc.recording.setSnapshotState(rec);
 
     svc.notifications.setSnapshotState({}, 3, false);
-    svc.state.leftAiPing = true;
 
     lbar::bar::BarAnimSnapshot anim;
     anim.wsIdx1 = anim.wsIdx2 = 1.0;
@@ -1490,7 +1478,6 @@ void testSidebarLeftSnapshots() {
   cfg.policyAi = 1;
   cfg.translatorEnable = true;
   cfg.policyWeeb = 1;
-  svc.ai.init(cfg);
 
   auto snapSl = [&](const std::string &file, lbar::sl::SidebarLeftViewState &vs,
                     int w = 460, int h = 1000) {
@@ -1504,53 +1491,30 @@ void testSidebarLeftSnapshots() {
     cairo_surface_destroy(surf);
   };
 
-  // 1. Empty AI chat placeholder
-  {
-    svc.ai.setSnapshotState({}, "gemini-2.5-flash", "functions", 0.5, {}, false);
-    lbar::sl::SidebarLeftViewState vs;
-    snapSl("sidebar_left_ai_empty.png", vs);
-  }
-
-  // 2. Populated AI chat with <think>, Markdown table, code block, LaTeX
-  std::vector<lbar::AiMessageEntry> msgs = {
-      {1, "user", "gemini-2.5-flash", "Compare Quickshell and logical-bar", "",
-       true, true, true, true},
-      {2, "assistant", "gemini-2.5-flash",
-       "<think>\nBoth render Material 3 panels; highlight toolkit, language, "
-       "and math rendering cleanly.\n</think>\n"
-       "## Overview\n"
-       "Here is a quick comparison with **Markdown**, `code`, and LaTeX:\n\n"
-       "| Feature | Quickshell | logical-bar |\n"
-       "|---|---|---|\n"
-       "| Toolkit | Qt Quick | Cairo + Pango |\n"
-       "| Lang | QML | C++20 |\n\n"
-       "```cpp\n"
-       "std::cout << \"Fast startup!\\n\";\n"
-       "```\n\n"
-       "Formula: $e^{i\\pi} + 1 = 0$",
-       "", true, true, true, true},
-  };
-  svc.ai.setSnapshotState(msgs, "gemini-2.5-flash", "functions", 0.7,
-                          {142, 318, 460}, true);
-
+  // 1. Intelligence placeholder tab (460px)
   {
     lbar::sl::SidebarLeftViewState vs;
-    snapSl("sidebar_left_ai.png", vs);
+    snapSl("sidebar_left_intelligence.png", vs);
+    CHECK(vs.tabs.size() == 3);
+    CHECK(vs.tabs[0] == lbar::sl::SlTabKind::Intelligence);
+    for (const auto &hz : vs.hits) {
+      CHECK(hz.kind == lbar::sl::SlHitKind::Card ||
+            hz.kind == lbar::sl::SlHitKind::TopTab);
+    }
   }
 
-  // 3. Extended width (750px)
+  // 2. Extended width (750px)
   {
     lbar::sl::SidebarLeftViewState vs;
     vs.extended = true;
-    vs.aiInput.setText("/model gem", true);
     snapSl("sidebar_left_extended.png", vs, 750, 1000);
   }
 
-  // 4. Translator tab
+  // 3. Translator tab
   {
-    svc.translator.setSnapshotState(
-        "auto", "ru", "Привет, мир! Панель отлично работает.",
-        {"auto", "en", "ru", "de", "fr", "ja"});
+    svc.translator.setSnapshotState("auto", "ru",
+                                    "Привет, мир! Панель отлично работает.",
+                                    {"auto", "en", "ru", "de", "fr", "ja"});
     lbar::sl::SidebarLeftViewState vs;
     vs.activeTabIndex = 1;
     vs.transInput.setText("Hello, world! The bar works great.", true);
@@ -1686,8 +1650,6 @@ void testClockFontAndMidAnimations() {
     vs.hasTabIndicator = true;
     vs.tabIndicatorRelX = 60.0;
     vs.tabIndicatorW = 140.0;
-    vs.statusScrollAnimating = true;
-    vs.statusScrollFrac = 0.5;
     vs.activeTabIndex = 1;
     vs.showLangDialog = true;
     vs.langDialogAnimating = true;
@@ -1737,7 +1699,6 @@ int main() {
   testOsdAndMediaSnapshots();
   testClockFontAndMidAnimations();
   lbar::ui::clearPrimitiveCaches();
-  lui::clearLatexMathCaches();
   std::cout << "ALL TESTS PASSED\n";
   return 0;
 }

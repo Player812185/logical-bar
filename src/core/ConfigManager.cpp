@@ -547,32 +547,6 @@ void ConfigManager::applyConfigJsonFile(const std::string &path) {
       }
     }
 
-    if (j.contains("ai") && j["ai"].is_object()) {
-      const auto &ai = j["ai"];
-      config_.aiSystemPrompt = getStr(ai, "systemPrompt", config_.aiSystemPrompt);
-      config_.aiTool = getStr(ai, "tool", config_.aiTool);
-      if (ai.contains("extraModels") && ai["extraModels"].is_array()) {
-        config_.aiExtraModels.clear();
-        for (const auto &el : ai["extraModels"]) {
-          if (!el.is_object())
-            continue;
-          ExtraAiModel m;
-          m.apiFormat = getStr(el, "api_format", "openai");
-          m.description = getStr(el, "description", "");
-          m.endpoint = getStr(el, "endpoint", "");
-          m.homepage = getStr(el, "homepage", "");
-          m.icon = getStr(el, "icon", "");
-          m.keyGetLink = getStr(el, "key_get_link", "");
-          m.keyId = getStr(el, "key_id", "");
-          m.model = getStr(el, "model", "");
-          m.name = getStr(el, "name", "");
-          m.requiresKey = getBool(el, "requires_key", true);
-          if (!m.name.empty() || !m.model.empty())
-            config_.aiExtraModels.push_back(std::move(m));
-        }
-      }
-    }
-
     if (j.contains("interactions") && j["interactions"].is_object() &&
         j["interactions"].contains("deadPixelWorkaround") &&
         j["interactions"]["deadPixelWorkaround"].is_object()) {
@@ -812,14 +786,6 @@ void ConfigManager::setTranslatorLanguages(const std::string &source,
     auto &j = *static_cast<json *>(ptr);
     j["language"]["translator"]["sourceLanguage"] = source;
     j["language"]["translator"]["targetLanguage"] = target;
-  });
-}
-
-void ConfigManager::setAiTool(const std::string &tool) {
-  config_.aiTool = tool;
-  patchJsonFile([&](void *ptr) {
-    auto &j = *static_cast<json *>(ptr);
-    j["ai"]["tool"] = tool;
   });
 }
 

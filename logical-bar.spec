@@ -42,8 +42,7 @@ implementation of the illogical-impulse top bar and sliding left/right
 sidebars on top of logical-ui. Includes bar popups (resources, clock/todo,
 battery, weather, screen recording, DBusMenu systray), Android/classic quick
 settings with edit mode, quick sliders, notifications, calendar, todo manager,
-Pomodoro timer and stopwatch, AI chat with Markdown/LaTeX rendering, and
-translator.
+Pomodoro timer and stopwatch, and translator.
 
 %prep
 %autosetup

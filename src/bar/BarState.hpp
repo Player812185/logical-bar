@@ -1,7 +1,6 @@
 #pragma once
 
 #include "core/ConfigManager.hpp"
-#include "services/AiChatService.hpp"
 #include "services/AudioService.hpp"
 #include "services/AudioSpectrumService.hpp"
 #include "services/BatteryService.hpp"
@@ -41,7 +40,6 @@ struct GlobalBarState {
   bool mediaControlsOpen = false;
   bool superDown = false;
   bool superShowBar = false;
-  bool leftAiPing = false;
   PowerProfileKind powerProfile = PowerProfileKind::Balanced;
   bool hasPowerProfile = false;
 
@@ -75,7 +73,6 @@ struct BarServices {
   NotificationService notifications;
   TimerService timers;
   QuickToggleService quickToggles;
-  AiChatService ai;
   TranslatorService translator;
   GlobalBarState state;
 

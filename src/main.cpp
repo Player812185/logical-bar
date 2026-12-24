@@ -10,8 +10,6 @@
 #include "ui/BarPrimitives.hpp"
 #include "wayland/WaylandApp.hpp"
 
-#include <logical-ui/LogicalUI.hpp>
-
 #include <algorithm>
 #include <csignal>
 #include <cstring>
@@ -152,7 +150,6 @@ int main(int argc, char **argv) {
                          svc.cfg.config().pomodoroBreak,
                          svc.cfg.config().pomodoroLongBreak,
                          svc.cfg.config().pomodoroCyclesBeforeLongBreak);
-    svc.ai.syncExtraModels(svc.cfg.config().aiExtraModels);
     svc.translator.configure(svc.cfg.config().translatorSourceLang,
                              svc.cfg.config().translatorTargetLang,
                              svc.cfg.config().translatorDelay);
@@ -355,7 +352,6 @@ int main(int argc, char **argv) {
   ipc.stop();
   svc.icons.clearCaches();
   lbar::ui::clearPrimitiveCaches();
-  lui::clearLatexMathCaches();
   wl.shutdown();
   return 0;
 }

@@ -31,20 +31,9 @@ SidebarLeft::SidebarLeft(WaylandApp &wl, BarServices &svc)
     layerSurface_.requestFrame();
   };
   xdgWindow_.onClosed = [this]() { close(); };
-  svc_.ai.onAssistantReply = [this]() {
-    if (!open_) {
-      svc_.state.leftAiPing = true;
-      if (onStateChanged)
-        onStateChanged();
-    }
-  };
 }
 
-SidebarLeft::~SidebarLeft() {
-  // Callback captures `this`; don't leave it dangling in the shared service.
-  svc_.ai.onAssistantReply = nullptr;
-  destroyActiveSurfaces();
-}
+SidebarLeft::~SidebarLeft() { destroyActiveSurfaces(); }
 
 void SidebarLeft::bindCallbacks(WaylandSurfaceBase &surf) {
   surf.onRender = [this](cairo_t *cr, int w, int h) { render(cr, w, h); };
@@ -107,7 +96,7 @@ void SidebarLeft::createAttached() {
 
 void SidebarLeft::createDetached() {
   int32_t w = vs_.extended ? kWidthExtended : kWidthNormal;
-  xdgWindow_.create(w, 860, "logical-bar AI & Translator",
+  xdgWindow_.create(w, 860, "logical-bar Sidebar",
                     "logical-bar-sidebar-left", 380, 460);
   vs_.slideOffsetX = 0.0;
   vs_.cardWidthPx = w;
@@ -200,17 +189,11 @@ void SidebarLeft::open() {
     return;
   open_ = true;
   svc_.state.sidebarLeftOpen = true;
-  svc_.state.leftAiPing = false;
   vs_.slideOffsetX = 0.0;
   vs_.hoverAnims.clear();
   vs_.langDialogAnimating = true;
-  vs_.statusScrollAnimating = true;
   langDialogAnim_.setImmediate(vs_.showLangDialog ? 1.0 : 0.0);
   vs_.langDialogFrac = langDialogAnim_.value();
-  statusTargetScrolled_ = (vs_.aiScrollY > 2.0);
-  statusScrollAnim_.setImmediate(statusTargetScrolled_ ? 1.0 : 0.0);
-  vs_.statusScrollFrac = statusScrollAnim_.value();
-  aiScrollAnim_.setImmediate(vs_.aiScrollY);
   langScrollAnim_.setImmediate(vs_.langScrollY);
   tabIndInit_ = false;
 
@@ -349,10 +332,6 @@ void SidebarLeft::tick(uint64_t nowMs) {
   vs_.langDialogAnimating = true;
   vs_.langDialogFrac = std::clamp(langDialogAnim_.value(), 0.0, 1.06);
 
-  if (aiScrollAnim_.update(nowMs)) {
-    vs_.aiScrollY = std::clamp(aiScrollAnim_.value(), 0.0, vs_.aiMaxScroll);
-    dirty = true;
-  }
   if (langScrollAnim_.update(nowMs)) {
     vs_.langScrollY =
         std::clamp(langScrollAnim_.value(), 0.0, vs_.langMaxScroll);
@@ -364,18 +343,6 @@ void SidebarLeft::tick(uint64_t nowMs) {
     dirty = true;
   vs_.targetLangSwitchFrac = std::clamp(targetLangAnim_.value(), 0.0, 1.0);
   vs_.sourceLangSwitchFrac = std::clamp(sourceLangAnim_.value(), 0.0, 1.0);
-
-  bool scrolled = (vs_.aiScrollY > 2.0);
-  if (scrolled != statusTargetScrolled_) {
-    statusTargetScrolled_ = scrolled;
-    statusScrollAnim_.animateTo(scrolled ? 1.0 : 0.0,
-                                motion::effectsDefault(), nowMs);
-    dirty = true;
-  }
-  if (statusScrollAnim_.update(nowMs))
-    dirty = true;
-  vs_.statusScrollAnimating = true;
-  vs_.statusScrollFrac = std::clamp(statusScrollAnim_.value(), 0.0, 1.0);
 
   if (vs_.hoverAnims.tick(nowMs, open_))
     dirty = true;
@@ -391,8 +358,7 @@ uint64_t SidebarLeft::nextWakeupMs(uint64_t) const {
     return std::numeric_limits<uint64_t>::max();
   if ((!vs_.detached && widthAnim_.running()) || tabLeft1_.running() ||
       tabLeft2_.running() || tabRight1_.running() || tabRight2_.running() ||
-      langDialogAnim_.running() || statusScrollAnim_.running() ||
-      aiScrollAnim_.running() || langScrollAnim_.running() ||
+      langDialogAnim_.running() || langScrollAnim_.running() ||
       targetLangAnim_.running() || sourceLangAnim_.running() ||
       vs_.hoverAnims.running()) {
     bool pending =
@@ -429,27 +395,6 @@ void SidebarLeft::render(cairo_t *cr, int w, int h) {
   updateInputRect();
 }
 
-void SidebarLeft::acceptAiSuggestion() {
-  auto sugs = svc_.ai.suggestionsFor(vs_.aiInput.text());
-  if (sugs.empty())
-    return;
-  int idx =
-      std::clamp(vs_.selectedSuggestion, 0, static_cast<int>(sugs.size()) - 1);
-  vs_.aiInput.setText(sugs[idx].name + " ", true);
-  requestRedraw();
-}
-
-void SidebarLeft::submitAiInput() {
-  std::string txt = vs_.aiInput.text();
-  if (trimCopy(txt).empty())
-    return;
-  vs_.aiInput.clear();
-  svc_.ai.handleInput(txt, &svc_.cfg);
-  vs_.aiScrollY = 1e9; // clamp to bottom on render
-  aiScrollAnim_.setImmediate(vs_.aiScrollY);
-  requestRedraw();
-}
-
 void SidebarLeft::handleMotion(double x, double y) {
   pointerX_ = x;
   pointerY_ = y;
@@ -458,12 +403,7 @@ void SidebarLeft::handleMotion(double x, double y) {
   vs_.hoverAnims.setHovered(hit.animId, now);
   bool changed = (hit.animId != lastHoverAnimId_);
   lastHoverAnimId_ = hit.animId;
-  if (hit.kind == SlHitKind::AiSuggestion && hit.index >= 0 &&
-      hit.index != vs_.selectedSuggestion) {
-    vs_.selectedSuggestion = hit.index;
-    changed = true;
-  }
-  if (hit.kind == SlHitKind::AiInput || hit.kind == SlHitKind::TransInput)
+  if (hit.kind == SlHitKind::TransInput)
     wl_.setCursor(CursorKind::IBeam);
   else if (hit.kind != SlHitKind::None && hit.kind != SlHitKind::Card &&
            hit.kind != SlHitKind::LangDialogScrim)
@@ -497,61 +437,7 @@ void SidebarLeft::handleButton(uint32_t btn, bool pressed, double x, double y) {
   case SlHitKind::TopTab:
     switchTab(hit.index);
     break;
-  case SlHitKind::AiInput:
-    vs_.focusAiInput = true;
-    break;
   case SlHitKind::TransInput:
-    vs_.focusAiInput = false;
-    break;
-  case SlHitKind::AiSend:
-    submitAiInput();
-    break;
-  case SlHitKind::AiCmdSlash:
-    vs_.aiInput.setText("/", true);
-    vs_.focusAiInput = true;
-    requestRedraw();
-    break;
-  case SlHitKind::AiCmdClear:
-    vs_.aiInput.clear();
-    svc_.ai.clearMessages();
-    vs_.mdCache.clear();
-    vs_.aiScrollY = 0.0;
-    aiScrollAnim_.setImmediate(0.0);
-    requestRedraw();
-    break;
-  case SlHitKind::AiSuggestion:
-    vs_.aiInput.setText(hit.strData + " ", true);
-    vs_.focusAiInput = true;
-    requestRedraw();
-    break;
-  case SlHitKind::AiAttachRemove:
-    svc_.ai.attachFile("");
-    requestRedraw();
-    break;
-  case SlHitKind::AiMsgRegen:
-    svc_.ai.regenerate(hit.index);
-    requestRedraw();
-    break;
-  case SlHitKind::AiMsgCopy:
-    for (const auto &m : svc_.ai.messages()) {
-      if (m.id == hit.index) {
-        WaylandApp::setClipboardText(m.content);
-        break;
-      }
-    }
-    break;
-  case SlHitKind::AiMsgToggleMd:
-    svc_.ai.toggleMessageMarkdown(hit.index);
-    requestRedraw();
-    break;
-  case SlHitKind::AiMsgDelete:
-    svc_.ai.removeMessage(hit.index);
-    vs_.mdCache.erase(hit.index);
-    requestRedraw();
-    break;
-  case SlHitKind::AiMsgThinkToggle:
-    svc_.ai.toggleMessageThink(hit.index);
-    requestRedraw();
     break;
   case SlHitKind::TransTargetBtn:
     setLangDialogOpen(true, true);
@@ -621,13 +507,6 @@ void SidebarLeft::handleAxis(double, double dy) {
         std::clamp(langScrollAnim_.target() + step, 0.0, vs_.langMaxScroll);
     langScrollAnim_.animateTo(target, motion::pixelSmooth(), now);
     requestRedraw();
-    return;
-  }
-  if (vs_.aiListRect.contains(pointerX_, pointerY_)) {
-    double target =
-        std::clamp(aiScrollAnim_.target() + step, 0.0, vs_.aiMaxScroll);
-    aiScrollAnim_.animateTo(target, motion::pixelSmooth(), now);
-    requestRedraw();
   }
 }
 
@@ -637,9 +516,6 @@ void SidebarLeft::handleKey(uint32_t keysym, uint32_t mods,
     if (vs_.showLangDialog) {
       setLangDialogOpen(false);
       requestRedraw();
-    } else if (!svc_.ai.pendingFilePath().empty()) {
-      svc_.ai.attachFile("");
-      requestRedraw();
     } else {
       close();
     }
@@ -647,14 +523,6 @@ void SidebarLeft::handleKey(uint32_t keysym, uint32_t mods,
   }
 
   if (mods & kModCtrl) {
-    if ((mods & kModShift) && (keysym == XKB_KEY_O || keysym == XKB_KEY_o)) {
-      svc_.ai.clearMessages();
-      vs_.mdCache.clear();
-      vs_.aiScrollY = 0.0;
-      aiScrollAnim_.setImmediate(0.0);
-      requestRedraw();
-      return;
-    }
     if (keysym == XKB_KEY_o || keysym == XKB_KEY_O) {
       toggleExtend();
       return;
@@ -680,37 +548,7 @@ void SidebarLeft::handleKey(uint32_t keysym, uint32_t mods,
       vs_.activeTabIndex >= static_cast<int>(vs_.tabs.size()))
     return;
   SlTabKind cur = vs_.tabs[vs_.activeTabIndex];
-  if (cur == SlTabKind::Intelligence) {
-    auto sugs = svc_.ai.suggestionsFor(vs_.aiInput.text());
-    if (!sugs.empty() && keysym == XKB_KEY_Tab) {
-      acceptAiSuggestion();
-      return;
-    }
-    if (!sugs.empty() && (keysym == XKB_KEY_Up || keysym == XKB_KEY_Down)) {
-      int d = (keysym == XKB_KEY_Down) ? 1 : -1;
-      vs_.selectedSuggestion =
-          std::clamp(vs_.selectedSuggestion + d, 0,
-                     static_cast<int>(sugs.size()) - 1);
-      requestRedraw();
-      return;
-    }
-    if ((keysym == XKB_KEY_Return || keysym == XKB_KEY_KP_Enter) &&
-        !(mods & kModShift)) {
-      submitAiInput();
-      return;
-    }
-    if (keysym == XKB_KEY_Page_Up || keysym == XKB_KEY_Page_Down) {
-      double d = (keysym == XKB_KEY_Page_Down ? 1.0 : -1.0) *
-                 (vs_.aiListRect.h * 0.5);
-      double target =
-          std::clamp(aiScrollAnim_.target() + d, 0.0, vs_.aiMaxScroll);
-      aiScrollAnim_.animateTo(target, motion::pixelSmooth(), steadyNowMs());
-      requestRedraw();
-      return;
-    }
-    if (vs_.aiInput.handleKey(keysym, mods, utf8, true, steadyNowMs()))
-      requestRedraw();
-  } else if (cur == SlTabKind::Translator) {
+  if (cur == SlTabKind::Translator) {
     if (vs_.transInput.handleKey(keysym, mods, utf8, true, steadyNowMs())) {
       svc_.translator.setInputText(vs_.transInput.text(), steadyNowMs());
       requestRedraw();

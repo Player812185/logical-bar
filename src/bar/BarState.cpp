@@ -30,7 +30,7 @@ std::string GlobalBarState::cyclePowerProfile() {
 BarServices::BarServices()
     : audio(runner), brightness(runner), mpris(runner), battery(runner),
       network(runner), bluetooth(runner), weather(runner), tray(runner),
-      quickToggles(runner), ai(runner), translator(runner) {}
+      quickToggles(runner), translator(runner) {}
 
 void BarServices::initAll() {
   cfg.init();
@@ -57,7 +57,6 @@ void BarServices::initAll() {
                    cfg.config().pomodoroLongBreak,
                    cfg.config().pomodoroCyclesBeforeLongBreak);
   quickToggles.init();
-  ai.init(cfg.config());
   translator.init(cfg.config());
 
   auto notify = [this]() {
@@ -80,7 +79,6 @@ void BarServices::initAll() {
   notifications.onChanged = notify;
   timers.onChanged = notify;
   quickToggles.onChanged = notify;
-  ai.onChanged = notify;
   translator.onChanged = notify;
 }
 

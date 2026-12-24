@@ -15,10 +15,10 @@ Keeping the bar and both sidebars in one process allows shared `autoHide` logic 
 
 - `src/bar/` — Panel (`BarWindow`, `BarWindowRender`), popups (`BarPopups`), and shared state (`BarState`).
 - `src/sidebar_right/` — `SidebarRight`, `SidebarRightRender`: `SystemButtonRow`, `QuickSliders`, `AndroidQuickPanel` (edit mode, drag-and-drop, `ContainerTransform`), `ClassicQuickPanel`, grouped notifications, `BottomWidgetGroup` (Calendar, To Do, Pomodoro/Stopwatch), and modal dialogs (Wi-Fi, Bluetooth, Volume, Night Light, KDE Connect).
-- `src/sidebar_left/` — `SidebarLeft`, `SidebarLeftRender`: dockable `LayerSurface` (460 / 750 px, pin) and detachable `XdgWindow`; `Intelligence` (AI chat with `/` commands, collapsible `<think>` blocks, `lui::MarkdownDoc` + LaTeX), `Translator` (`trans`), optional `Anime`.
+- `src/sidebar_left/` — `SidebarLeft`, `SidebarLeftRender`: dockable `LayerSurface` (460 / 750 px, pin) and detachable `XdgWindow`; `Intelligence` (placeholder directing users to the new Logical AI module), `Translator` (`trans`), optional `Anime`.
 - `src/media/` — `MediaControls.cpp` (MPRIS popup, blurred cover art, HSL `adaptToAccent`, `WaveVisualizer`, wavy seek bar).
 - `src/osd/` — `OnScreenDisplay.cpp` (volume, brightness, gamma capsule).
-- `src/services/` — Background integrations (Hyprland, Audio/`wpctl`, Brightness/`hyprsunset`, Network/`nmcli`, Bluetooth, Battery, MPRIS, Weather, SysTray/DBusMenu, Notifications, Todo, Recording, Resources, SystemInfo, Timers, QuickToggles, AiChat, Translator, IconTheme, DesktopEntries).
+- `src/services/` — Background integrations (Hyprland, Audio/`wpctl`, Brightness/`hyprsunset`, Network/`nmcli`, Bluetooth, Battery, MPRIS, Weather, SysTray/DBusMenu, Notifications, Todo, Recording, Resources, SystemInfo, Timers, QuickToggles, Translator, IconTheme, DesktopEntries).
 - `src/ui/` — Local UI primitives (`BarPrimitives.{hpp,cpp}`) and `TextFieldController.hpp`.
 - `src/core/`, `src/wayland/` — Config watching (`inotify`), theme palette (`AppearancePalette`), IPC socket, Wayland layer shell.
 
@@ -33,7 +33,7 @@ ctest --test-dir build --output-on-failure -V
 ```
 
 Always build and run ctest after making changes.
-Snapshot tests render into build/snapshots/ (multiple bar styles/states, 6 popups, 7 right-sidebar states, 4 left-sidebar states). Check visual output when modifying rendering or layout.
+Snapshot tests render into build/snapshots/ (multiple bar styles/states, 6 popups, 7 right-sidebar states, 3 left-sidebar states). Check visual output when modifying rendering or layout.
 Using logical-ui (lui namespace)
 
 Single include: #include <logical-ui/LogicalUI.hpp>. Immediate-mode drawing toolkit (does not manage windows, input, or clocks).
@@ -44,7 +44,7 @@ Thread safety: Single-threaded only (render thread). Pango/Cairo caches are glob
 Coordinates & time: Logical pixels (double); monotonic milliseconds (uint64_t nowMs).
 Color::mix(a, b, pct) — pct is the weight of the first argument (a).
 ControlAnimSet IDs must be non-zero (0 means "none").
-Move-only objects: Keep lui::InputTextLayout and lui::MarkdownDoc alive across frames; do not recreate them every frame.
+Move-only objects: Keep lui::InputTextLayout alive across frames; do not recreate it every frame.
 UTF-8: All string offsets are UTF-8 byte offsets; use lui::utf8* helpers, never ±1.
 Markup: Always sanitize user text with lui::escapePangoMarkup(...) before passing to Pango markup functions.
 Fonts: Defaults are "Google Sans Flex", "JetBrains Mono, monospace", and "Material Symbols Rounded" (icons are ligature strings; missing font renders literal text).

@@ -84,7 +84,6 @@ add_library(logical_bar_core STATIC
     src/services/TimerService.cpp
     src/services/QuickTileManifest.cpp
     src/services/QuickToggleService.cpp
-    src/services/AiChatService.cpp
     src/services/TranslatorService.cpp
     src/bar/BarState.cpp
     src/bar/BarWindow.cpp
