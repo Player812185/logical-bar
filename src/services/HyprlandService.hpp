@@ -16,6 +16,7 @@ struct HyprClientInfo {
   int width = 0;
   int height = 0;
   int fullscreen = 0;
+  int pid = -1;
 };
 
 struct HyprWorkspaceInfo {

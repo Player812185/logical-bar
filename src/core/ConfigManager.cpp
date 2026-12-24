@@ -77,7 +77,7 @@ void ConfigManager::setupWatches() {
   if (fs::exists(colorsDirPath_)) {
     wdColorsDir_ = inotify_add_watch(
         inotifyFd_, colorsDirPath_.c_str(),
-        IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
+        IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_MODIFY);
   }
 }
 
@@ -103,7 +103,8 @@ void ConfigManager::processInotifyEvents() {
           }
         } else if (ev->wd == wdColorsDir_ && name == "colors.json") {
           themeReloadPending_ = true;
-          themeReloadAtMs_ = now + 80;
+          themeReloadAtMs_ = now + 100;
+          themeRetryCount_ = 0;
         }
       }
       ptr += sizeof(struct inotify_event) + ev->len;
@@ -655,19 +656,49 @@ void ConfigManager::updateThemeColor(const std::string &k,
 }
 
 void ConfigManager::reloadTheme() {
-  appearance_.applyBaselineScheme(true);
+  std::string qsColors = stateDir() + "/quickshell/user/generated/colors.json";
+  std::string usrColors = stateDir() + "/user/generated/colors.json";
+  if (fs::exists(qsColors)) {
+    colorsFilePath_ = qsColors;
+  } else if (fs::exists(usrColors)) {
+    colorsFilePath_ = usrColors;
+  } else {
+    themeRetryCount_ = 0;
+    appearance_.applyBaselineScheme(true);
+    recomputeAppearance();
+    return;
+  }
+
+  json j;
+  bool parsed = false;
   std::ifstream f(colorsFilePath_);
   if (f.is_open()) {
     try {
-      json j = json::parse(f);
-      if (j.is_object()) {
-        for (auto it = j.begin(); it != j.end(); ++it) {
-          if (it.value().is_string()) {
-            updateThemeColor(it.key(), it.value().get<std::string>());
-          }
-        }
-      }
+      j = json::parse(f);
+      parsed = j.is_object();
     } catch (...) {
+      parsed = false;
+    }
+  }
+  if (!parsed) {
+    if (themeRetryCount_ < 5) {
+      ++themeRetryCount_;
+      themeReloadPending_ = true;
+      themeReloadAtMs_ = steadyNowMs() + 120;
+    }
+    return;
+  }
+
+  themeRetryCount_ = 0;
+  bool parsedDark = true;
+  if (j.contains("background") && j["background"].is_string()) {
+    parsedDark =
+        Color::fromHex(j["background"].get<std::string>()).hslLightness() < 0.5;
+  }
+  appearance_.applyBaselineScheme(parsedDark);
+  for (auto it = j.begin(); it != j.end(); ++it) {
+    if (it.value().is_string()) {
+      updateThemeColor(it.key(), it.value().get<std::string>());
     }
   }
   recomputeAppearance();

@@ -324,6 +324,7 @@ void HyprlandService::refreshAll() {
           c.title = it.value("title", "");
           c.monitorId = it.value("monitor", -1);
           c.fullscreen = it.value("fullscreen", 0);
+          c.pid = it.value("pid", -1);
           if (it.contains("workspace") && it["workspace"].is_object()) {
             c.workspaceId = it["workspace"].value("id", -1);
           }

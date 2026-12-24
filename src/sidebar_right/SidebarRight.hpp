@@ -27,6 +27,7 @@ public:
 
   SidebarRightViewState &viewState() { return vs_; }
   std::function<void()> onStateChanged;
+  std::function<void()> onOpenSession;
 
 private:
   void render(cairo_t *cr, int w, int h);

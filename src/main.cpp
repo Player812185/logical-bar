@@ -5,6 +5,7 @@
 #include "core/IpcServer.hpp"
 #include "media/MediaControls.hpp"
 #include "osd/OnScreenDisplay.hpp"
+#include "session/SessionScreen.hpp"
 #include "sidebar_left/SidebarLeft.hpp"
 #include "sidebar_right/SidebarRight.hpp"
 #include "ui/BarPrimitives.hpp"
@@ -44,7 +45,8 @@ int main(int argc, char **argv) {
                 << "                         sidebarLeft toggle|open|close|detach,\n"
                 << "                         sidebarRight toggle|open|close,\n"
                 << "                         mediaControls toggle|open|close,\n"
-                << "                         osd brightness|volume|gamma|hide, reload, quit)\n"
+                << "                         osd brightness|volume|gamma|hide,\n"
+                << "                         session toggle|open|close, reload, quit)\n"
                 << "  --quit                 Stop running logical-bar instance\n";
       return 0;
     }
@@ -72,6 +74,7 @@ int main(int argc, char **argv) {
 
   lbar::bar::BarPopups popups(wl, svc);
   lbar::osd::OnScreenDisplay osd(wl, svc);
+  lbar::session::SessionScreen sessionScreen(wl, svc);
   lbar::media::MediaControls mediaControls(wl, svc);
   lbar::sl::SidebarLeft sidebarLeft(wl, svc);
   lbar::sr::SidebarRight sidebarRight(wl, svc);
@@ -86,6 +89,7 @@ int main(int argc, char **argv) {
   mediaControls.onStateChanged = redrawBars;
   popups.onTrayChanged = redrawBars;
 
+  sidebarRight.onOpenSession = [&]() { sessionScreen.open(); };
   svc.brightness.onBrightnessAdjusted = [&]() {
     osd.show(lbar::osd::OsdKind::Brightness);
   };
@@ -126,6 +130,7 @@ int main(int argc, char **argv) {
       }
     }
     osd.setOutput(primaryOut);
+    sessionScreen.setOutput(primaryOut);
     mediaControls.setOutput(primaryOut);
     sidebarLeft.setOutput(primaryOut);
     sidebarRight.setOutput(primaryOut);
@@ -170,6 +175,7 @@ int main(int argc, char **argv) {
     mediaControls.requestRedraw();
     sidebarLeft.requestRedraw();
     sidebarRight.requestRedraw();
+    sessionScreen.requestRedraw();
   };
   wl.onOutputAdded = [&](lbar::OutputInfo *) { rebuildBars(); };
   wl.onOutputRemoved = [&](const std::string &) { rebuildBars(); };
@@ -231,6 +237,12 @@ int main(int argc, char **argv) {
       osd.show(lbar::osd::OsdKind::Gamma);
     } else if (cmd == "osd hide") {
       osd.hide();
+    } else if (cmd == "session toggle") {
+      sessionScreen.toggle();
+    } else if (cmd == "session open") {
+      sessionScreen.open();
+    } else if (cmd == "session close") {
+      sessionScreen.close();
     }
   };
 
@@ -244,6 +256,7 @@ int main(int argc, char **argv) {
     svc.tickAll(now);
     popups.tick(now);
     osd.tick(now);
+    sessionScreen.tick(now);
     mediaControls.tick(now);
     sidebarLeft.tick(now);
     sidebarRight.tick(now);
@@ -259,6 +272,7 @@ int main(int argc, char **argv) {
     uint64_t nextMs = std::min(wl.nextWakeupMs(now), svc.nextWakeupMs(now));
     nextMs = std::min(nextMs, popups.nextWakeupMs(now));
     nextMs = std::min(nextMs, osd.nextWakeupMs(now));
+    nextMs = std::min(nextMs, sessionScreen.nextWakeupMs(now));
     nextMs = std::min(nextMs, mediaControls.nextWakeupMs(now));
     nextMs = std::min(nextMs, sidebarLeft.nextWakeupMs(now));
     nextMs = std::min(nextMs, sidebarRight.nextWakeupMs(now));
@@ -344,6 +358,7 @@ int main(int argc, char **argv) {
   }
 
   osd.hide();
+  sessionScreen.close();
   mediaControls.close();
   sidebarLeft.close();
   sidebarRight.close();

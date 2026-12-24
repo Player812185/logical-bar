@@ -694,6 +694,9 @@ void QuickToggleService::triggerMain(const std::string &type,
     if (svc.cfg.onThemeChanged)
       svc.cfg.onThemeChanged();
     notify();
+    runner_.spawnDetached(
+        {configDir() + "/quickshell/ii/scripts/colors/switchwall.sh",
+         "--mode", nextDark ? "dark" : "light", "--noswitch"});
   } else if (type == "cloudflareWarp") {
     const char *sub = extra_.cloudflareWarpActive ? "disconnect" : "connect";
     runner_.spawnDetached({"warp-cli", sub});

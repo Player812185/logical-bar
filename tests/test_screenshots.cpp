@@ -4,6 +4,7 @@
 #include "core/Types.hpp"
 #include "media/MediaControls.hpp"
 #include "osd/OnScreenDisplay.hpp"
+#include "session/SessionScreen.hpp"
 #include "services/ProcessRunner.hpp"
 #include "sidebar_left/SidebarLeftRender.hpp"
 #include "sidebar_right/SidebarRightRender.hpp"
@@ -11,7 +12,6 @@
 #include "ui/TextFieldController.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cairo/cairo.h>
 #include <cmath>
 #include <cstdio>
@@ -20,8 +20,6 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
-#include <vector>
-
 #define CHECK(expr)                                                            \
   do {                                                                         \
     if (!(expr)) {                                                             \
@@ -197,13 +195,15 @@ void setupRefBarFixture(lbar::BarServices &svc, bool dark = true) {
   std::vector<lbar::HyprClientInfo> cls = {
       {"0x1", "v2rayN", "v2rayN", "v2rayN", 1, 0, 800, 600, 0},
       {"0x2", "google-chrome", "google-chrome",
-       "Тамара Игоревна и другие | Серия 1 | Уральские пельмени - YouTube - Google Chrome",
+       "Тамара Игоревна и другие | Серия 1 | Уральские пельмени - YouTube - "
+       "Google Chrome",
        2, 0, 1600, 1000, 0},
       {"0x3", "kitty", "kitty", "bash", 3, 0, 1200, 800, 0},
       {"0x4", "dev.zed.Zed", "dev.zed.Zed", "logical-bar", 4, 0, 1400, 900, 0},
   };
   lbar::HyprActiveWindow aw{"0x2", "google-chrome",
-                            "Тамара Игоревна и другие | Серия 1 | Уральские пельмени - YouTube - Google Chrome",
+                            "Тамара Игоревна и другие | Серия 1 | Уральские "
+                            "пельмени - YouTube - Google Chrome",
                             true};
   lbar::HyprXkbState xkb{{"us", "ru"}, "Russian", "ru"};
   svc.hyprland.setSnapshotState(mons, wss, cls, aw, xkb);
@@ -310,7 +310,8 @@ void testCoreHelpers() {
   lbar::AppearanceSizes sz;
   CHECK(sz.barVisualEdge(0) == 40.0);
   CHECK(sz.barVisualEdge(1) == 45.0);
-  // Bar-relative 8px panel margin math (Hug=40->48, Float=45->53, Closed=0->8/10)
+  // Bar-relative 8px panel margin math (Hug=40->48, Float=45->53,
+  // Closed=0->8/10)
   CHECK(sz.panelGapFromBar == 8.0);
   CHECK(sz.panelMarginFromBar(true, 0, 8.0) == 40);
   CHECK(sz.panelMarginFromBar(true, 0, 10.0) == 38);
@@ -323,7 +324,8 @@ void testCoreHelpers() {
   CHECK(sz.barActiveExclusiveZone(false, 0, false, false, false) == 0);
   CHECK(sz.barActiveExclusiveZone(true, 0, true, false, false) == 0);
 
-  // Material 3 Expressive spring physics: spatial overshoots, effects never overshoot
+  // Material 3 Expressive spring physics: spatial overshoots, effects never
+  // overshoot
   auto checkSpring = [](lbar::SpringSpec spec, bool expectOvershoot) {
     lbar::SpringValue sp(0.0);
     sp.animateTo(1.0, spec, 0);
@@ -365,7 +367,8 @@ void testCoreHelpers() {
     CHECK(maxVal > 1.005);
   }
 
-  // QuickTileManifest 3-tier merge, array/object forms, override & enabled:false masking
+  // QuickTileManifest 3-tier merge, array/object forms, override &
+  // enabled:false masking
   {
     std::string base = "/tmp/lbar_test_manifests";
     std::error_code ec;
@@ -382,12 +385,15 @@ void testCoreHelpers() {
       std::fwrite(body.data(), 1, body.size(), fp);
       std::fclose(fp);
     };
-    writeText(vendorDir + "/kitty.json",
-              R"({"name":"Kitty Vendor","icon":"terminal","kind":"action","command":"kitty"})");
-    writeText(etcDir + "/01-overrides.json",
-              R"({"tiles":[{"id":"kitty","name":"Terminal Sys","showInClassic":true},{"id":"vpn","name":"Corp VPN","icon":"vpn_lock","kind":"toggle","defaultSize":2,"command":"nmcli con up corp"}]})");
-    writeText(userDir + "/mask.json",
-              R"([{"id":"gameMode","enabled":false},{"id":"vpn","name":"My VPN","statusOn":"Up","statusOff":"Down"}])");
+    writeText(
+        vendorDir + "/kitty.json",
+        R"({"name":"Kitty Vendor","icon":"terminal","kind":"action","command":"kitty"})");
+    writeText(
+        etcDir + "/01-overrides.json",
+        R"({"tiles":[{"id":"kitty","name":"Terminal Sys","showInClassic":true},{"id":"vpn","name":"Corp VPN","icon":"vpn_lock","kind":"toggle","defaultSize":2,"command":"nmcli con up corp"}]})");
+    writeText(
+        userDir + "/mask.json",
+        R"([{"id":"gameMode","enabled":false},{"id":"vpn","name":"My VPN","statusOn":"Up","statusOff":"Down"}])");
 
     lbar::BarServices svc;
     svc.quickToggles.loadManifestsFromDirs({vendorDir, etcDir, userDir});
@@ -405,7 +411,8 @@ void testCoreHelpers() {
     fs::remove_all(base, ec);
   }
 
-  // SysTrayService::disambiguateItemIds separates Chrome & Yandex Browser sharing chrome_status_icon_1
+  // SysTrayService::disambiguateItemIds separates Chrome & Yandex Browser
+  // sharing chrome_status_icon_1
   {
     std::vector<lbar::TrayItemInfo> dup;
     lbar::TrayItemInfo ch;
@@ -428,7 +435,8 @@ void testCoreHelpers() {
     tg.title = "Telegram";
     dup.push_back(tg);
 
-    lbar::SysTrayService::disambiguateItemIds(dup, {"chrome", "yandex_browser", "telegram"});
+    lbar::SysTrayService::disambiguateItemIds(
+        dup, {"chrome", "yandex_browser", "telegram"});
     CHECK(dup[0].id == "chrome_status_icon_1:chrome");
     CHECK(dup[1].id == "chrome_status_icon_1:yandex_browser");
     CHECK(dup[0].id != dup[1].id);
@@ -485,9 +493,10 @@ void testCoreHelpers() {
   std::cout << "[PASS] testCoreHelpers\n";
 }
 
-lbar::bar::BarLayoutMetrics renderBarSnap(lbar::BarServices &svc, int w, int h,
-                                          const lbar::bar::BarAnimSnapshot &anim,
-                                          const std::string &filename) {
+lbar::bar::BarLayoutMetrics
+renderBarSnap(lbar::BarServices &svc, int w, int h,
+              const lbar::bar::BarAnimSnapshot &anim,
+              const std::string &filename) {
   auto *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
   cairo_t *cr = cairo_create(surf);
   lbar::bar::BarLayoutMetrics layout;
@@ -539,13 +548,13 @@ void testBarSnapshotsAndRefCompare() {
               .kind == lbar::bar::BarHitKind::ActiveWindow);
     CHECK(lbar::bar::hitTestBar(layout, layout.clockRect.x + 20.0, 20.0).kind ==
           lbar::bar::BarHitKind::Clock);
-    CHECK(lbar::bar::hitTestBar(layout, layout.rightSidebarBtnRect.x + 10.0,
+    CHECK(
+        lbar::bar::hitTestBar(layout, layout.rightSidebarBtnRect.x + 10.0, 20.0)
+            .kind == lbar::bar::BarHitKind::RightSidebarBtn);
+    CHECK(lbar::bar::hitTestBar(layout,
+                                layout.rightSidebarBtnRect.x +
+                                    layout.rightSidebarBtnRect.w + 2.0,
                                 20.0)
-              .kind == lbar::bar::BarHitKind::RightSidebarBtn);
-    CHECK(lbar::bar::hitTestBar(
-              layout,
-              layout.rightSidebarBtnRect.x + layout.rightSidebarBtnRect.w + 2.0,
-              20.0)
               .kind == lbar::bar::BarHitKind::RightArea);
     CHECK(layout.showWeather);
     CHECK(lbar::bar::hitTestBar(layout, layout.weatherGroupRect.x + 10.0, 20.0)
@@ -557,26 +566,27 @@ void testBarSnapshotsAndRefCompare() {
               layout,
               layout.trayItemRects[0].x + layout.trayItemRects[0].w + 4.0, 20.0)
               .kind == lbar::bar::BarHitKind::TrayArea);
-    // Empty interior gap between weather and tray returns None, not RightArea
-    double emptyMidX = 0.5 * (layout.weatherGroupRect.x +
-                              layout.weatherGroupRect.w +
-                              layout.trayBoundsRect.x);
+    // Empty interior gap between weather and tray acts as RightArea
+    double emptyMidX =
+        0.5 * (layout.weatherGroupRect.x + layout.weatherGroupRect.w +
+               layout.trayBoundsRect.x);
     CHECK(lbar::bar::hitTestBar(layout, emptyMidX, 20.0).kind ==
-          lbar::bar::BarHitKind::None);
+          lbar::bar::BarHitKind::RightArea);
     for (size_t i = 0; i < layout.trayItemRects.size(); ++i) {
       const auto &tr = layout.trayItemRects[i];
       CHECK(tr.w == 20.0 && tr.h == 20.0);
       CHECK(tr.x >= 0.0 && tr.x + tr.w <= 3440.0);
       if (i > 0)
-        CHECK(tr.x >= layout.trayItemRects[i - 1].x +
-                          layout.trayItemRects[i - 1].w);
+        CHECK(tr.x >=
+              layout.trayItemRects[i - 1].x + layout.trayItemRects[i - 1].w);
       auto thit =
           lbar::bar::hitTestBar(layout, tr.x + tr.w * 0.5, tr.y + tr.h * 0.5);
       CHECK(thit.kind == lbar::bar::BarHitKind::TrayItem &&
             thit.index == static_cast<int>(i));
     }
 
-    // Issue 4: layout indicator geometry & visibility inside rightSidebarBtnRect
+    // Issue 4: layout indicator geometry & visibility inside
+    // rightSidebarBtnRect
     CHECK(layout.layoutIndicatorRect.w >= 16.0);
     CHECK(layout.layoutIndicatorRect.h > 15.0);
     CHECK(layout.layoutIndicatorRect.x >= layout.rightSidebarBtnRect.x);
@@ -611,8 +621,9 @@ void testBarSnapshotsAndRefCompare() {
     double emptyMid1920 = 0.5 * (l.weatherGroupRect.x + l.weatherGroupRect.w +
                                  l.trayBoundsRect.x);
     CHECK(lbar::bar::hitTestBar(l, emptyMid1920, 20.0).kind ==
-          lbar::bar::BarHitKind::None);
-    // Verify rendered pixels actually contain visible ink in tray & layout rects
+          lbar::bar::BarHitKind::RightArea);
+    // Verify rendered pixels actually contain visible ink in tray & layout
+    // rects
     auto *surf1920 = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1920, 63);
     cairo_t *cr1920 = cairo_create(surf1920);
     lbar::bar::renderBar(cr1920, svc, "DP-1", 1920, 63, anim, nullptr);
@@ -648,7 +659,8 @@ void testBarSnapshotsAndRefCompare() {
     auto l1 = renderBarSnap(svc, 1200, 63, anim, "bar_shortened_1200.png");
     CHECK(l1.useShortenedForm == 1);
     CHECK(!l1.showActiveWindow);
-    auto l2 = renderBarSnap(svc, 1000, 63, anim, "bar_hella_shortened_1000.png");
+    auto l2 =
+        renderBarSnap(svc, 1000, 63, anim, "bar_hella_shortened_1000.png");
     CHECK(l2.useShortenedForm == 2);
     CHECK(!l2.showMedia);
   }
@@ -734,10 +746,9 @@ void testBarSnapshotsAndRefCompare() {
     auto mons = svc.hyprland.monitors();
     if (!mons.empty())
       mons[0].specialWorkspaceName = "magic";
-    svc.hyprland.setSnapshotState(mons, svc.hyprland.workspaces(),
-                                  svc.hyprland.clients(),
-                                  svc.hyprland.activeWindow(),
-                                  svc.hyprland.xkb());
+    svc.hyprland.setSnapshotState(
+        mons, svc.hyprland.workspaces(), svc.hyprland.clients(),
+        svc.hyprland.activeWindow(), svc.hyprland.xkb());
     lbar::bar::BarAnimSnapshot animMid;
     animMid.wsIdx1 = animMid.wsIdx2 = 1.0;
     animMid.specialBlurFrac = 0.5;
@@ -835,8 +846,25 @@ void testPopupSnapshots() {
       {1, "New window", "open_in_new", true, true, false, false, "", -1, {}},
       {2, "Incognito", "visibility_off", true, true, false, false, "", -1, {}},
       {3, "", "", true, true, true, false, "", -1, {}},
-      {4, "Run in background", "", true, true, false, false, "checkmark", 1, {}},
-      {5, "More tools", "build", true, true, false, true, "", -1,
+      {4,
+       "Run in background",
+       "",
+       true,
+       true,
+       false,
+       false,
+       "checkmark",
+       1,
+       {}},
+      {5,
+       "More tools",
+       "build",
+       true,
+       true,
+       false,
+       true,
+       "",
+       -1,
        {{6, "Task manager", "", true, true, false, false, "", -1, {}}}},
       {7, "Quit", "power_settings_new", true, true, false, false, "", -1, {}},
   };
@@ -846,8 +874,8 @@ void testPopupSnapshots() {
                        const std::vector<lbar::TrayMenuEntry> *m = nullptr) {
     auto *tmp = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
     cairo_t *tcr = cairo_create(tmp);
-    lbar::Vec2 sz = lbar::bar::BarPopups::measurePopupSnapshot(
-        tcr, svc, kind, "", item, m);
+    lbar::Vec2 sz =
+        lbar::bar::BarPopups::measurePopupSnapshot(tcr, svc, kind, "", item, m);
     cairo_destroy(tcr);
     cairo_surface_destroy(tmp);
 
@@ -877,13 +905,13 @@ void testPopupSnapshots() {
     cfg.trayPinnedItems = {"telegram", "v2ray"};
     cfg.trayOrder = {"v2ray", "telegram", "chrome"};
 
-    auto pinned = svc.tray.pinnedItems(
-        cfg.trayPinnedItems, cfg.trayInvertPinnedItems, cfg.trayFilterPassive,
-        cfg.trayOrder);
+    auto pinned =
+        svc.tray.pinnedItems(cfg.trayPinnedItems, cfg.trayInvertPinnedItems,
+                             cfg.trayFilterPassive, cfg.trayOrder);
     CHECK(pinned.size() == 1 && pinned[0]->id == "chrome");
-    auto unpinned = svc.tray.unpinnedItems(
-        cfg.trayPinnedItems, cfg.trayInvertPinnedItems, cfg.trayFilterPassive,
-        cfg.trayOrder);
+    auto unpinned =
+        svc.tray.unpinnedItems(cfg.trayPinnedItems, cfg.trayInvertPinnedItems,
+                               cfg.trayFilterPassive, cfg.trayOrder);
     CHECK(unpinned.size() == 2 && unpinned[0]->id == "v2ray" &&
           unpinned[1]->id == "telegram");
 
@@ -911,8 +939,8 @@ void testSidebarRightSnapshots() {
   cfg.quickSlidersShowMic = true;
   cfg.androidToggleColumns = 5;
   cfg.androidToggles = {
-      {"network", 2},   {"bluetooth", 2}, {"idleInhibitor", 1},
-      {"mic", 1},       {"audio", 2},     {"nightLight", 2},
+      {"network", 2}, {"bluetooth", 2}, {"idleInhibitor", 1},
+      {"mic", 1},     {"audio", 2},     {"nightLight", 2},
   };
 
   lbar::BrightnessState br;
@@ -927,7 +955,8 @@ void testSidebarRightSnapshots() {
   net.wifiScanning = true;
   net.wifiNetworks = {
       {"HomeWiFi_5G", "aa:bb:cc:dd:ee:01", "WPA2", 86, 5180, true, true, false},
-      {"Neighbor_2.4", "aa:bb:cc:dd:ee:02", "WPA2", 62, 2437, false, false, false},
+      {"Neighbor_2.4", "aa:bb:cc:dd:ee:02", "WPA2", 62, 2437, false, false,
+       false},
       {"CafeGuest", "aa:bb:cc:dd:ee:03", "", 40, 2412, false, false, false},
   };
   svc.network.setSnapshotState(net);
@@ -941,8 +970,8 @@ void testSidebarRightSnapshots() {
   bt.devices = {
       {"/org/bluez/hci0/dev_11_22_33_44_55_01", "BT Keyboard",
        "11:22:33:44:55:01", "input-keyboard", true, true, true, 100},
-      {"/org/bluez/hci0/dev_11_22_33_44_55_02", "PBS-80",
-       "11:22:33:44:55:02", "audio-headphones", true, true, true, 70},
+      {"/org/bluez/hci0/dev_11_22_33_44_55_02", "PBS-80", "11:22:33:44:55:02",
+       "audio-headphones", true, true, true, 70},
       {"/org/bluez/hci0/dev_11_22_33_44_55_03", "JBL TUNE520BT",
        "11:22:33:44:55:03", "audio-headphones", true, true, false, -1},
   };
@@ -950,7 +979,8 @@ void testSidebarRightSnapshots() {
 
   lbar::AudioState au = svc.audio.state();
   au.sinks = {
-      {42, "Starship/Matisse HD Audio (Analog Stereo)", 0.65, false, true, false},
+      {42, "Starship/Matisse HD Audio (Analog Stereo)", 0.65, false, true,
+       false},
       {43, "WH-1000XM5 (Bluetooth A2DP)", 0.50, false, false, false},
   };
   au.sinkStreams = {
@@ -961,11 +991,24 @@ void testSidebarRightSnapshots() {
 
   svc.notifications.setSnapshotState(
       {
-          {1, "Telegram", "org.telegram.desktop-symbolic", "Alex",
-           "Sent you the new screenshot tests for logical-bar!", "Normal", 0,
-           {}, ""},
-          {2, "System", "", "Battery Saver",
-           "Switched to balanced power profile.", "Low", 0, {}, ""},
+          {1,
+           "Telegram",
+           "org.telegram.desktop-symbolic",
+           "Alex",
+           "Sent you the new screenshot tests for logical-bar!",
+           "Normal",
+           0,
+           {},
+           ""},
+          {2,
+           "System",
+           "",
+           "Battery Saver",
+           "Switched to balanced power profile.",
+           "Low",
+           0,
+           {},
+           ""},
       },
       2, false);
 
@@ -977,8 +1020,9 @@ void testSidebarRightSnapshots() {
   ts.stopwatchLaps = {1240, 2815, 4273};
   svc.timers.setSnapshotState(ts);
 
-  auto snapSr = [&](const std::string &file, lbar::sr::SidebarRightViewState &vs,
-                    int w = 460, int h = 1000) {
+  auto snapSr = [&](const std::string &file,
+                    lbar::sr::SidebarRightViewState &vs, int w = 460,
+                    int h = 1000) {
     auto *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
     cairo_t *cr = cairo_create(surf);
     lbar::sr::renderSidebarRight(cr, svc, w, h, vs, 0);
@@ -1017,7 +1061,8 @@ void testSidebarRightSnapshots() {
     vs.bottomCollapsed = true;
     snapSr("sidebar_right_edit_mode.png", vs);
   }
-  // Live-animated edit mode fully open (assert no bright 1px border on active tile)
+  // Live-animated edit mode fully open (assert no bright 1px border on active
+  // tile)
   {
     lbar::sr::SidebarRightViewState vs;
     vs.useLiveAnims = true;
@@ -1029,7 +1074,8 @@ void testSidebarRightSnapshots() {
     lbar::sr::renderSidebarRight(cr, svc, 460, 1000, vs, 0);
     cairo_destroy(cr);
     saveSurface(surf, "sidebar_right_edit.png");
-    // Sample left vertical edge of inactive 1x tile "idleInhibitor" (must NOT have bright border)
+    // Sample left vertical edge of inactive 1x tile "idleInhibitor" (must NOT
+    // have bright border)
     auto it = vs.lastTileRects.find("idleInhibitor");
     CHECK(it != vs.lastTileRects.end());
     uint32_t edgePx = samplePx(
@@ -1077,8 +1123,10 @@ void testSidebarRightSnapshots() {
     cairo_t *cr = cairo_create(surf);
     lbar::sr::renderSidebarRight(cr, svc, 460, 1000, vs, 0);
     cairo_destroy(cr);
-    // Sample dark card background gap near top-right corner of AndroidQuickPanel
-    int px = static_cast<int>(vs.androidPanelRect.x + vs.androidPanelRect.w - 6.0);
+    // Sample dark card background gap near top-right corner of
+    // AndroidQuickPanel
+    int px =
+        static_cast<int>(vs.androidPanelRect.x + vs.androidPanelRect.w - 6.0);
     int py = static_cast<int>(vs.androidPanelRect.y + 4.0);
     uint32_t bgPx = samplePx(surf, px, py);
     int r = (bgPx >> 16) & 0xFF;
@@ -1114,16 +1162,34 @@ void testSidebarRightSnapshots() {
   {
     svc.notifications.setSnapshotState(
         {
-            {1, "Telegram", "org.telegram.desktop-symbolic", "Alex",
+            {1,
+             "Telegram",
+             "org.telegram.desktop-symbolic",
+             "Alex",
              "Sent you the new screenshot tests for logical-bar! Check out the "
              "container transform and wavy progress bar.",
-             "Normal", 0,
-             {{"reply", "Reply"}, {"mark-read", "Mark read"}}, ""},
-            {2, "Telegram", "org.telegram.desktop-symbolic", "Anna",
-             "Also added drag-and-drop quick tiles reordering.", "Normal", 0,
-             {}, ""},
-            {3, "System", "", "Battery Saver",
-             "Switched to balanced power profile.", "Low", 0, {}, ""},
+             "Normal",
+             0,
+             {{"reply", "Reply"}, {"mark-read", "Mark read"}},
+             ""},
+            {2,
+             "Telegram",
+             "org.telegram.desktop-symbolic",
+             "Anna",
+             "Also added drag-and-drop quick tiles reordering.",
+             "Normal",
+             0,
+             {},
+             ""},
+            {3,
+             "System",
+             "",
+             "Battery Saver",
+             "Switched to balanced power profile.",
+             "Low",
+             0,
+             {},
+             ""},
         },
         3, true);
     lbar::sr::SidebarRightViewState vs;
@@ -1152,7 +1218,8 @@ void testSidebarRightSnapshots() {
     vs.editDragY = 240.0;
     snapSr("sidebar_right_edit_drag.png", vs);
   }
-  // Android quick tile press expansion (hover keeps exact size, press expands, inactive stays circular)
+  // Android quick tile press expansion (hover keeps exact size, press expands,
+  // inactive stays circular)
   {
     struct TileInkMetrics {
       int width = 0;
@@ -1169,7 +1236,8 @@ void testSidebarRightSnapshots() {
       auto rit = vs.lastTileRects.find(tileType);
       CHECK(rit != vs.lastTileRects.end());
       lbar::Rect tr = rit->second;
-      // Sample Layer1 panel bg inside top padding and tile fill away from center icon
+      // Sample Layer1 panel bg inside top padding and tile fill away from
+      // center icon
       int bgPxX = static_cast<int>(
           std::round(vs.androidPanelRect.x + vs.androidPanelRect.w * 0.5));
       int bgPxY = static_cast<int>(std::floor(vs.androidPanelRect.y + 3.0));
@@ -1202,7 +1270,8 @@ void testSidebarRightSnapshots() {
       int botY = static_cast<int>(std::round(tr.y + tr.h - 8.0));
       while (botY < y1 && diffFromBg(cx, botY + 1) >= thresh)
         ++botY;
-      // Corner pixel inside r=18.5 rounded square yet outside r=28 circle relative to drawn bounds
+      // Corner pixel inside r=18.5 rounded square yet outside r=28 circle
+      // relative to drawn bounds
       int cornerX = std::clamp(leftX + 6, 0, 459);
       int cornerY = std::clamp(topY + 6, 0, 999);
       bool cornerFilled = (diffFromBg(cornerX, cornerY) >= thresh);
@@ -1234,13 +1303,14 @@ void testSidebarRightSnapshots() {
     auto hovM = measureTileInk(vsHov, "idleInhibitor", "");
     CHECK(hovM.width == restM.width && hovM.height == restM.height);
 
-    // Pressed tile MUST expand ONLY horizontally and remain circular (no decorative press corner rounding)
+    // Pressed tile MUST expand ONLY horizontally and remain circular (no
+    // decorative press corner rounding)
     lbar::sr::SidebarRightViewState vsPrs;
     vsPrs.hoverAnims.setPressed(idleAnimId, true, 0);
     for (uint64_t t = 16; t <= 600; t += 16)
       vsPrs.hoverAnims.tick(t);
-    auto prsM =
-        measureTileInk(vsPrs, "idleInhibitor", "sidebar_right_tile_pressed.png");
+    auto prsM = measureTileInk(vsPrs, "idleInhibitor",
+                               "sidebar_right_tile_pressed.png");
     CHECK(prsM.width >= restM.width + 6);
     CHECK(prsM.height == restM.height);
     CHECK(vsPrs.lastTileRadii["idleInhibitor"] >= 27.9);
@@ -1296,15 +1366,15 @@ void testOsdAndMediaSnapshots() {
     saveSurface(surf, file);
     cairo_surface_destroy(surf);
   };
-  snapOsd("osd_brightness.png",
-          {lbar::osd::OsdKind::Brightness, 0.72, 0.72, 0.0, false, false, 1.0,
-           ""});
+  snapOsd("osd_brightness.png", {lbar::osd::OsdKind::Brightness, 0.72, 0.72,
+                                 0.0, false, false, 1.0, ""});
   snapOsd("osd_gamma.png",
           {lbar::osd::OsdKind::Gamma, 0.65, 0.65, 0.20, false, true, 1.0, ""});
   snapOsd("osd_volume.png",
           {lbar::osd::OsdKind::Volume, 0.48, 0.48, 0.0, false, false, 1.0, ""});
 
-  // MediaControls snapshots (using synthetic green album cover matching uploaded_media_2)
+  // MediaControls snapshots (using synthetic green album cover matching
+  // uploaded_media_2)
   std::string greenArtPath = kSnapDir + "/test_green_cover.png";
   {
     std::error_code ec;
@@ -1372,11 +1442,13 @@ void testOsdAndMediaSnapshots() {
         CHECK(v == 0.0);
     }
 
-    // Populate real-shaped snapshot spectrum bands for media_controls_playing.png
-    std::vector<double> playingBands(lbar::AudioSpectrumService::kNumBands, 0.0);
+    // Populate real-shaped snapshot spectrum bands for
+    // media_controls_playing.png
+    std::vector<double> playingBands(lbar::AudioSpectrumService::kNumBands,
+                                     0.0);
     for (size_t i = 0; i < playingBands.size(); ++i) {
-      double u = static_cast<double>(i) /
-                 static_cast<double>(playingBands.size() - 1);
+      double u =
+          static_cast<double>(i) / static_cast<double>(playingBands.size() - 1);
       playingBands[i] =
           std::clamp(0.75 * std::exp(-3.2 * (u - 0.18) * (u - 0.18)) +
                          0.45 * std::exp(-18.0 * (u - 0.62) * (u - 0.62)),
@@ -1403,14 +1475,17 @@ void testOsdAndMediaSnapshots() {
     // Verify silence (all-zero bands) draws completely flat / zero wave
     std::vector<double> silentBands(lbar::AudioSpectrumService::kNumBands, 0.0);
     svc.spectrum.setSnapshotBands(silentBands);
-    auto *surfSilent = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 440, 160);
+    auto *surfSilent =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 440, 160);
     cairo_t *crSilent = cairo_create(surfSilent);
     lbar::media::renderMediaControls(crSilent, svc, 440, 160, vs, 0);
     cairo_destroy(crSilent);
     CHECK(samplePx(surf, 260, 138) != samplePx(surfSilent, 260, 138));
-    // Verify changing wavePhase with silent bands produces identical bottom pixels (no fake sin animation)
+    // Verify changing wavePhase with silent bands produces identical bottom
+    // pixels (no fake sin animation)
     vs.wavePhase = 5.7;
-    auto *surfSilent2 = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 440, 160);
+    auto *surfSilent2 =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 440, 160);
     cairo_t *crSilent2 = cairo_create(surfSilent2);
     lbar::media::renderMediaControls(crSilent2, svc, 440, 160, vs, 0);
     cairo_destroy(crSilent2);
@@ -1447,7 +1522,8 @@ void testOsdAndMediaSnapshots() {
     uint32_t bgPx = samplePx(surf, 320, 72);
     CHECK(((bgPx >> 8) & 0xFF) > ((bgPx >> 16) & 0xFF));
     CHECK(((bgPx >> 8) & 0xFF) > (bgPx & 0xFF));
-    // Paused Play circle (center-ish ring away from triangle icon) must be green-tinted, not purple-gray
+    // Paused Play circle (center-ish ring away from triangle icon) must be
+    // green-tinted, not purple-gray
     uint32_t btnPx = samplePx(surf, 395, 74);
     CHECK(((btnPx >> 8) & 0xFF) > ((btnPx >> 16) & 0xFF));
     CHECK(((btnPx >> 8) & 0xFF) > (btnPx & 0xFF));
@@ -1529,24 +1605,24 @@ void testClockFontAndMidAnimations() {
   setupRefBarFixture(svc, true);
   const auto &ap = svc.cfg.appearance();
 
-  // 1. Verify measureUiText(nullptr, ...) matches valid cairo_t* with zero GLib/Pango criticals
+  // 1. Verify measureUiText(nullptr, ...) matches valid cairo_t* with zero
+  // GLib/Pango criticals
   auto *tmp = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 220, 40);
   cairo_t *tcr = cairo_create(tmp);
   {
-    lbar::Vec2 ruCr =
-        lbar::ui::measureUiText(tcr, "ru", ap.fontFamily.main, ap.fontSize.small,
-                                450);
+    lbar::Vec2 ruCr = lbar::ui::measureUiText(tcr, "ru", ap.fontFamily.main,
+                                              ap.fontSize.small, 450);
     lbar::Vec2 ruNull = lbar::ui::measureUiText(
         nullptr, "ru", ap.fontFamily.main, ap.fontSize.small, 450);
-    lbar::Vec2 usCr =
-        lbar::ui::measureUiText(tcr, "us", ap.fontFamily.main, ap.fontSize.small,
-                                450);
+    lbar::Vec2 usCr = lbar::ui::measureUiText(tcr, "us", ap.fontFamily.main,
+                                              ap.fontSize.small, 450);
     lbar::Vec2 usNull = lbar::ui::measureUiText(
         nullptr, "us", ap.fontFamily.main, ap.fontSize.small, 450);
     CHECK(ruNull.x > 10.0 && std::abs(ruNull.x - ruCr.x) < 0.01);
     CHECK(usNull.x > 10.0 && std::abs(usNull.x - usCr.x) < 0.01);
   }
-  // 2. Verify "01:28 • Sun, 20/12" width matches Qt (122px ± 3px) and generate side-by-side crop
+  // 2. Verify "01:28 • Sun, 20/12" width matches Qt (122px ± 3px) and generate
+  // side-by-side crop
   double tw = lbar::ui::measureUiText(tcr, "01:28", ap.fontFamily.main,
                                       ap.fontSize.large, 450)
                   .x;
@@ -1662,7 +1738,8 @@ void testClockFontAndMidAnimations() {
     cairo_surface_destroy(s1);
   }
 
-  // 3. Mid-animation keyboard layout switch (ru -> us) & presence-scaled indicators
+  // 3. Mid-animation keyboard layout switch (ru -> us) & presence-scaled
+  // indicators
   {
     lbar::bar::BarAnimSnapshot anim;
     anim.wsIdx1 = anim.wsIdx2 = 1.0;
@@ -1678,14 +1755,65 @@ void testClockFontAndMidAnimations() {
     auto xkb = svc.hyprland.xkb();
     xkb.currentLayoutCode = "us";
     xkb.currentLayoutName = "English (US)";
-    svc.hyprland.setSnapshotState(svc.hyprland.monitors(),
-                                  svc.hyprland.workspaces(),
-                                  svc.hyprland.clients(),
-                                  svc.hyprland.activeWindow(), xkb);
+    svc.hyprland.setSnapshotState(
+        svc.hyprland.monitors(), svc.hyprland.workspaces(),
+        svc.hyprland.clients(), svc.hyprland.activeWindow(), xkb);
     renderBarSnap(svc, 1920, 63, anim, "bar_layout_anim.png");
   }
 
   std::cout << "[PASS] testClockFontAndMidAnimations\n";
+}
+
+void testSessionScreenSnapshot() {
+  lbar::BarServices svc;
+  setupRefBarFixture(svc, true);
+  const auto &ap = svc.cfg.appearance();
+
+  const int W = 1920;
+  const int H = 1080;
+  lbar::session::SessionViewState vs;
+  vs.focusedIdx = 0;
+  vs.hoveredIdx = -1;
+  vs.downloadRunning = true;
+  vs.packageManagerRunning = false;
+  vs.radii[0] = 60.0;
+  for (int i = 1; i < lbar::session::kActionCount; ++i)
+    vs.radii[i] = ap.rounding.verylarge;
+
+  auto *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, W, H);
+  cairo_t *cr = cairo_create(surf);
+  auto layout = lbar::session::renderSessionScreen(cr, svc, W, H, vs);
+  cairo_destroy(cr);
+
+  // Verify 4x2 grid of 120x120 buttons, horizontally centered
+  double minX = 1e9, maxX = -1e9;
+  for (int i = 0; i < lbar::session::kActionCount; ++i) {
+    const auto &r = layout.buttonRects[i];
+    CHECK(std::abs(r.w - 120.0) < 0.5 && std::abs(r.h - 120.0) < 0.5);
+    minX = std::min(minX, r.x);
+    maxX = std::max(maxX, r.x + r.w);
+    if (i % 4 > 0)
+      CHECK(r.x > layout.buttonRects[i - 1].x + layout.buttonRects[i - 1].w);
+    if (i >= 4)
+      CHECK(r.y > layout.buttonRects[i - 4].y + layout.buttonRects[i - 4].h);
+  }
+  CHECK(std::abs(((minX + maxX) * 0.5) - W * 0.5) < 1.5);
+  CHECK(layout.subtitleRect.w > 40.0 && layout.subtitleRect.h > 25.0);
+
+  // Button 0 is circular (corner pixel matches translucent bg, interior matches colPrimary)
+  uint32_t bgPx = samplePx(surf, 10, 10);
+  uint32_t cornerPx = samplePx(
+      surf, static_cast<int>(layout.buttonRects[0].x + 2.0),
+      static_cast<int>(layout.buttonRects[0].y + 2.0));
+  uint32_t fillPx = samplePx(
+      surf, static_cast<int>(layout.buttonRects[0].x + 22.0),
+      static_cast<int>(layout.buttonRects[0].y + 60.0));
+  CHECK(cornerPx == bgPx);
+  assertMatchesColor(fillPx, ap.colors.colPrimary);
+
+  saveSurface(surf, "session_screen.png");
+  cairo_surface_destroy(surf);
+  std::cout << "[PASS] testSessionScreenSnapshot\n";
 }
 
 } // namespace
@@ -1698,6 +1826,7 @@ int main() {
   testSidebarLeftSnapshots();
   testOsdAndMediaSnapshots();
   testClockFontAndMidAnimations();
+  testSessionScreenSnapshot();
   lbar::ui::clearPrimitiveCaches();
   std::cout << "ALL TESTS PASSED\n";
   return 0;

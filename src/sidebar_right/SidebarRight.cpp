@@ -958,16 +958,27 @@ void SidebarRight::handleButton(uint32_t btn, bool pressed, double x,
     }
     break;
   case SrHitKind::SysReload:
-    if (isLeft)
+    if (isLeft) {
+      svc_.cfg.reloadAll();
+      svc_.quickToggles.reloadManifests();
+      if (svc_.cfg.onConfigChanged)
+        svc_.cfg.onConfigChanged();
+      if (svc_.cfg.onThemeChanged)
+        svc_.cfg.onThemeChanged();
       svc_.runner.spawnDetached({"hyprctl", "reload"});
+      requestRedraw();
+    }
     break;
   case SrHitKind::SysSettings:
     if (isLeft)
       close();
     break;
   case SrHitKind::SysPower:
-    if (isLeft)
-      svc_.runner.spawnDetached({"hyprctl", "dispatch", "exit"});
+    if (isLeft) {
+      close();
+      if (onOpenSession)
+        onOpenSession();
+    }
     break;
   case SrHitKind::SliderBrightness:
   case SrHitKind::SliderVolume:

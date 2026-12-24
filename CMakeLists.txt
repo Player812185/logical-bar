@@ -91,6 +91,7 @@ add_library(logical_bar_core STATIC
     src/bar/BarPopups.cpp
     src/osd/OnScreenDisplay.cpp
     src/media/MediaControls.cpp
+    src/session/SessionScreen.cpp
     src/sidebar_right/SidebarRightRender.cpp
     src/sidebar_right/SidebarRight.cpp
     src/sidebar_left/SidebarLeftRender.cpp

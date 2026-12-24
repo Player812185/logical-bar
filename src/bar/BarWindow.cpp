@@ -843,7 +843,8 @@ void BarWindow::handleMotion(double x, double y) {
   bool changed = (hit.kind != hoverKind_ || hit.index != hoverIndex_);
 
   bool inLeft = (hit.kind == BarHitKind::LeftSidebarBtn ||
-                 hit.kind == BarHitKind::LeftArea);
+                 hit.kind == BarHitKind::LeftArea ||
+                 hit.kind == BarHitKind::ActiveWindow);
   bool inRight = (hit.kind == BarHitKind::RightSidebarBtn ||
                   hit.kind == BarHitKind::RightArea);
   leftAreaHover_.animateTo(inLeft ? 1.0 : 0.0, motion::effectsFast(), now);
@@ -979,6 +980,7 @@ void BarWindow::handleButton(uint32_t button, bool pressed, double x,
   switch (hit.kind) {
   case BarHitKind::LeftSidebarBtn:
   case BarHitKind::LeftArea:
+  case BarHitKind::ActiveWindow:
     if (button == BTN_LEFT && onToggleSidebarLeft)
       onToggleSidebarLeft();
     break;
@@ -1066,11 +1068,16 @@ void BarWindow::handleButton(uint32_t button, bool pressed, double x,
     break;
   case BarHitKind::UtilDarkMode:
     if (button == BTN_LEFT) {
-      std::string mode =
-          svc_.cfg.appearance().m3.darkmode ? "light" : "dark";
+      bool nextDark = !svc_.cfg.appearance().m3.darkmode;
+      svc_.cfg.mutableAppearance().applyBaselineScheme(nextDark);
+      svc_.cfg.recomputeAppearance();
+      if (svc_.cfg.onThemeChanged)
+        svc_.cfg.onThemeChanged();
+      std::string mode = nextDark ? "dark" : "light";
       ProcessRunner::spawnDetached(
           {configDir() + "/quickshell/ii/scripts/colors/switchwall.sh",
            "--mode", mode, "--noswitch"});
+      surface_.requestFrame();
     }
     break;
   case BarHitKind::UtilPowerProfile:
@@ -1091,7 +1098,8 @@ void BarWindow::handleAxis(double, double dy) {
   if (hoverKind_ == BarHitKind::Workspaces) {
     svc_.hyprland.stepWorkspace(dy > 0.0 ? 1 : -1);
   } else if (hoverKind_ == BarHitKind::LeftArea ||
-             hoverKind_ == BarHitKind::LeftSidebarBtn) {
+             hoverKind_ == BarHitKind::LeftSidebarBtn ||
+             hoverKind_ == BarHitKind::ActiveWindow) {
     if (dy < 0.0)
       svc_.brightness.increaseBrightness();
     else

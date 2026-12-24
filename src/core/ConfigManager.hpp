@@ -239,6 +239,7 @@ private:
   uint64_t reloadAtMs_ = 0;
   bool themeReloadPending_ = false;
   uint64_t themeReloadAtMs_ = 0;
+  int themeRetryCount_ = 0;
   uint64_t suppressReloadUntilMs_ = 0;
 };
 

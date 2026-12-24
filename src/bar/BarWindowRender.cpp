@@ -1987,6 +1987,18 @@ BarHitResult hitTestBar(const BarLayoutMetrics &m, double x, double y) {
     return {BarHitKind::LeftArea, -1, m.leftAreaRect};
   if (hitRect(m.rightAreaRect, x, y))
     return {BarHitKind::RightArea, -1, m.rightAreaRect};
+  if (y >= m.barContentY && y <= m.barContentY + m.barContentH &&
+      m.middleRect.w > 0.0) {
+    if (x >= 0.0 && x < m.middleRect.x)
+      return {BarHitKind::LeftArea, -1,
+              {0.0, m.barContentY, m.middleRect.x, m.barContentH}};
+    double midRight = m.middleRect.x + m.middleRect.w;
+    if (x >= midRight && x <= m.rightAreaRect.x + m.rightAreaRect.w)
+      return {BarHitKind::RightArea, -1,
+              {midRight, m.barContentY,
+               m.rightAreaRect.x + m.rightAreaRect.w - midRight,
+               m.barContentH}};
+  }
   return {};
 }
 
