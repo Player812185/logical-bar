@@ -970,8 +970,10 @@ void SidebarRight::handleButton(uint32_t btn, bool pressed, double x,
     }
     break;
   case SrHitKind::SysSettings:
-    if (isLeft)
+    if (isLeft) {
       close();
+      svc_.runner.spawnDetached({"logical-settings", "--app", "logical-bar"});
+    }
     break;
   case SrHitKind::SysPower:
     if (isLeft) {

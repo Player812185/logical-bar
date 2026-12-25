@@ -165,3 +165,6 @@ install(TARGETS logical-bar
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/logical-bar/assets/icons"
 )
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/data/logical-settings/30-logical-bar.json"
+    DESTINATION "/etc/logical-settings.d"
+)

@@ -183,7 +183,7 @@ public:
   void reloadTheme();
   void recomputeAppearance(double vibrancy = 0.3);
 
-  // Partial persistence into ~/.config/illogical-impulse/config.json
+  // Partial persistence into ~/.config/logical/bar.json
   void setPinnedTrayItems(const std::vector<std::string> &items);
   void setTrayOrder(const std::vector<std::string> &order);
   void setTrayState(const std::vector<std::string> &pinnedItems,
@@ -206,7 +206,7 @@ public:
   AppearancePalette &mutableAppearance() { return appearance_; }
   const lui::Theme &theme() const { return appearance_.luiTheme; }
 
-  const std::string &configFilePath() const { return iiConfigFilePath_; }
+  const std::string &configFilePath() const { return userConfigFilePath_; }
   const std::string &colorsFilePath() const { return colorsFilePath_; }
 
   std::function<void()> onConfigChanged;
@@ -222,16 +222,14 @@ private:
   AppearancePalette appearance_{};
 
   std::string systemConfigFilePath_;
-  std::string iiConfigDirPath_;
-  std::string iiConfigFilePath_;
-  std::string userOverrideDirPath_;
-  std::string userOverrideFilePath_;
+  std::string logicalConfigDirPath_;
+  std::string sharedSystemFilePath_;
+  std::string userConfigFilePath_;
   std::string colorsDirPath_;
   std::string colorsFilePath_;
 
   int inotifyFd_ = -1;
-  int wdConfigDir_ = -1;
-  int wdUserOverrideDir_ = -1;
+  int wdLogicalDir_ = -1;
   int wdSysConfigDir_ = -1;
   int wdColorsDir_ = -1;
 

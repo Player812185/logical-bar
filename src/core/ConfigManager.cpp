@@ -20,17 +20,21 @@ namespace lbar {
 
 ConfigManager::ConfigManager() {
   systemConfigFilePath_ = std::string(LOGICAL_BAR_SYSCONF_DIR) + "/config.json";
-  iiConfigDirPath_ = configDir() + "/illogical-impulse";
-  iiConfigFilePath_ = iiConfigDirPath_ + "/config.json";
-  userOverrideDirPath_ = configDir() + "/logical-bar";
-  userOverrideFilePath_ = userOverrideDirPath_ + "/config.json";
+  logicalConfigDirPath_ = configDir() + "/logical";
+  sharedSystemFilePath_ = logicalConfigDirPath_ + "/system.json";
+  userConfigFilePath_ = logicalConfigDirPath_ + "/bar.json";
 
-  std::string qsColors = stateDir() + "/quickshell/user/generated/colors.json";
+  std::string logicalColors = stateDir() + "/logical/colors.json";
   std::string usrColors = stateDir() + "/user/generated/colors.json";
-  if (fs::exists(qsColors)) {
+  std::string qsColors = stateDir() + "/quickshell/user/generated/colors.json";
+  if (fs::exists(logicalColors)) {
+    colorsFilePath_ = logicalColors;
+  } else if (fs::exists(usrColors)) {
+    colorsFilePath_ = usrColors;
+  } else if (fs::exists(qsColors)) {
     colorsFilePath_ = qsColors;
   } else {
-    colorsFilePath_ = usrColors;
+    colorsFilePath_ = logicalColors;
   }
   colorsDirPath_ = fs::path(colorsFilePath_).parent_path().string();
   appearance_.applyBaselineScheme(true);
@@ -59,14 +63,11 @@ void ConfigManager::setupWatches() {
   if (inotifyFd_ < 0)
     return;
 
-  if (fs::exists(iiConfigDirPath_)) {
-    wdConfigDir_ = inotify_add_watch(
-        inotifyFd_, iiConfigDirPath_.c_str(),
-        IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
-  }
-  if (fs::exists(userOverrideDirPath_)) {
-    wdUserOverrideDir_ = inotify_add_watch(
-        inotifyFd_, userOverrideDirPath_.c_str(),
+  std::error_code ec;
+  fs::create_directories(logicalConfigDirPath_, ec);
+  if (fs::exists(logicalConfigDirPath_)) {
+    wdLogicalDir_ = inotify_add_watch(
+        inotifyFd_, logicalConfigDirPath_.c_str(),
         IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
   }
   if (fs::exists(LOGICAL_BAR_SYSCONF_DIR)) {
@@ -94,9 +95,9 @@ void ConfigManager::processInotifyEvents() {
       auto *ev = reinterpret_cast<struct inotify_event *>(ptr);
       if (ev->len > 0) {
         std::string_view name(ev->name);
-        if ((ev->wd == wdConfigDir_ || ev->wd == wdUserOverrideDir_ ||
-             ev->wd == wdSysConfigDir_) &&
-            name == "config.json") {
+        if ((ev->wd == wdLogicalDir_ &&
+             (name == "bar.json" || name == "system.json")) ||
+            (ev->wd == wdSysConfigDir_ && name == "config.json")) {
           if (now >= suppressReloadUntilMs_) {
             reloadPending_ = true;
             reloadAtMs_ = now + 80;
@@ -171,8 +172,8 @@ void ConfigManager::recomputeAppearance(double vibrancy) {
 void ConfigManager::reloadConfig() {
   config_ = BarConfig{};
   applyConfigJsonFile(systemConfigFilePath_);
-  applyConfigJsonFile(iiConfigFilePath_);
-  applyConfigJsonFile(userOverrideFilePath_);
+  applyConfigJsonFile(sharedSystemFilePath_);
+  applyConfigJsonFile(userConfigFilePath_);
 }
 
 void ConfigManager::applyConfigJsonFile(const std::string &path) {
@@ -656,12 +657,15 @@ void ConfigManager::updateThemeColor(const std::string &k,
 }
 
 void ConfigManager::reloadTheme() {
-  std::string qsColors = stateDir() + "/quickshell/user/generated/colors.json";
+  std::string logicalColors = stateDir() + "/logical/colors.json";
   std::string usrColors = stateDir() + "/user/generated/colors.json";
-  if (fs::exists(qsColors)) {
-    colorsFilePath_ = qsColors;
+  std::string qsColors = stateDir() + "/quickshell/user/generated/colors.json";
+  if (fs::exists(logicalColors)) {
+    colorsFilePath_ = logicalColors;
   } else if (fs::exists(usrColors)) {
     colorsFilePath_ = usrColors;
+  } else if (fs::exists(qsColors)) {
+    colorsFilePath_ = qsColors;
   } else {
     themeRetryCount_ = 0;
     appearance_.applyBaselineScheme(true);
@@ -707,7 +711,7 @@ void ConfigManager::reloadTheme() {
 void ConfigManager::patchJsonFile(const std::function<void(void *)> &patcher) {
   json j = json::object();
   {
-    std::ifstream in(iiConfigFilePath_);
+    std::ifstream in(userConfigFilePath_);
     if (in.is_open()) {
       try {
         json parsed = json::parse(in);
@@ -719,8 +723,8 @@ void ConfigManager::patchJsonFile(const std::function<void(void *)> &patcher) {
   }
   patcher(&j);
   std::error_code ec;
-  fs::create_directories(iiConfigDirPath_, ec);
-  std::string tmpPath = iiConfigFilePath_ + ".lbar.tmp";
+  fs::create_directories(logicalConfigDirPath_, ec);
+  std::string tmpPath = userConfigFilePath_ + ".lbar.tmp";
   suppressReloadUntilMs_ = steadyNowMs() + 350;
   {
     std::ofstream out(tmpPath);
@@ -734,7 +738,7 @@ void ConfigManager::patchJsonFile(const std::function<void(void *)> &patcher) {
       return;
     }
   }
-  fs::rename(tmpPath, iiConfigFilePath_, ec);
+  fs::rename(tmpPath, userConfigFilePath_, ec);
 }
 
 void ConfigManager::setPinnedTrayItems(const std::vector<std::string> &items) {

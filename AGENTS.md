@@ -62,9 +62,11 @@ Custom primitives in src/ui/BarPrimitives.{hpp,cpp}: Use existing local helpers 
 Theme sync: lui::Theme defaults differ slightly from Appearance.qml (autoContentTransparency and colLayer0Border); keep colors synced through AppearancePalette.
 Configuration & Tile Manifests
 System defaults: /etc/logical-bar/config.json, /etc/logical-bar/tiles.d/*.json
-Primary user config: ~/.config/illogical-impulse/config.json
-User overrides: ~/.config/logical-bar/config.json, ~/.config/logical-bar/tiles.d/*.json
-Color scheme: ~/.local/state/quickshell/user/generated/colors.json
+Shared ecosystem config: ~/.config/logical/system.json
+Primary user config: ~/.config/logical/bar.json
+Settings manifest: /etc/logical-settings.d/30-logical-bar.json
+User tile overrides: ~/.config/logical-bar/tiles.d/*.json
+Color scheme: ~/.config/logical/colors.json (fallback: ~/.local/state/quickshell/user/generated/colors.json)
 Live reload IPC: logical-bar --ipc "reload"
 Git Workflow (Required)
 Commit every change as soon as it is complete and verified (do not batch unrelated edits together).

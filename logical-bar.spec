@@ -60,6 +60,7 @@ install -d -m 0755 %{buildroot}%{_datadir}/%{name}/tiles.d
 %doc README.md DESCRIPTION.md API_TODO.md
 %{_bindir}/%{name}
 %{_datadir}/%{name}/assets/icons
+%{_sysconfdir}/logical-settings.d/30-logical-bar.json
 %dir %{_sysconfdir}/%{name}
 %dir %{_sysconfdir}/%{name}/tiles.d
 %dir %{_datadir}/%{name}/tiles.d
