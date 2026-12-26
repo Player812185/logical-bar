@@ -27,10 +27,17 @@ public:
   void runShellAsync(const std::string &cmd,
                      std::function<void(int exitCode, std::string output)> cb);
   void runJob(std::function<void()> work, std::function<void()> onDone);
+  void spawnDetachedAsync(
+      std::vector<std::string> args,
+      std::function<void(bool ok, std::string err)> cb = {});
   void processCompleted();
 
-  static void spawnDetached(const std::vector<std::string> &args);
-  static void spawnShellDetached(const std::string &cmd);
+  static bool spawnDetached(const std::vector<std::string> &args,
+                            std::string *errOut = nullptr);
+  static bool spawnShellDetached(const std::string &cmd,
+                                 std::string *errOut = nullptr);
+  static void spawnDetachedWithStdin(std::vector<std::string> args,
+                                     std::string stdinData);
   static std::string runSync(const std::vector<std::string> &args,
                              int *exitCodeOut = nullptr);
   static std::string runSyncWithStdin(const std::vector<std::string> &args,

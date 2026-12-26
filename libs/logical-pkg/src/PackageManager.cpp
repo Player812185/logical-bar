@@ -17,6 +17,8 @@
 #include <unordered_map>
 #include <utility>
 
+extern "C" char **environ;
+
 namespace lpkg {
 
 namespace {
@@ -37,19 +39,38 @@ std::string trimOutput(std::string s) {
   return s;
 }
 
-void execArgv(const std::vector<std::string> &args) {
-  setenv("LC_ALL", "C", 1);
-  setenv("LANG", "C", 1);
-  setenv("NO_COLOR", "1", 1);
-  setenv("TERM", "xterm-256color", 1);
-
+struct PrebuiltExec {
+  std::vector<std::string> envStorage;
   std::vector<char *> argv;
-  argv.reserve(args.size() + 1);
+  std::vector<char *> envp;
+};
+
+PrebuiltExec buildExecArgsAndEnv(const std::vector<std::string> &args) {
+  PrebuiltExec out;
+  out.argv.reserve(args.size() + 1);
   for (const auto &a : args)
-    argv.push_back(const_cast<char *>(a.c_str()));
-  argv.push_back(nullptr);
-  execvp(argv[0], argv.data());
-  _exit(127);
+    out.argv.push_back(const_cast<char *>(a.c_str()));
+  out.argv.push_back(nullptr);
+
+  if (::environ) {
+    for (char **e = ::environ; *e != nullptr; ++e) {
+      std::string_view kv(*e);
+      if (kv.rfind("LC_ALL=", 0) == 0 || kv.rfind("LANG=", 0) == 0 ||
+          kv.rfind("NO_COLOR=", 0) == 0 || kv.rfind("TERM=", 0) == 0) {
+        continue;
+      }
+      out.envStorage.emplace_back(kv);
+    }
+  }
+  out.envStorage.emplace_back("LC_ALL=C");
+  out.envStorage.emplace_back("LANG=C");
+  out.envStorage.emplace_back("NO_COLOR=1");
+  out.envStorage.emplace_back("TERM=xterm-256color");
+  out.envp.reserve(out.envStorage.size() + 1);
+  for (auto &s : out.envStorage)
+    out.envp.push_back(s.data());
+  out.envp.push_back(nullptr);
+  return out;
 }
 
 std::string runSimpleSync(const std::vector<std::string> &args,
@@ -63,6 +84,9 @@ std::string runSimpleSync(const std::vector<std::string> &args,
   if (pipe2(outPipe, O_CLOEXEC) != 0)
     return {};
 
+  // Build argv/envp BEFORE fork() so the child performs zero heap allocations.
+  PrebuiltExec exec = buildExecArgsAndEnv(args);
+
   pid_t pid = fork();
   if (pid < 0) {
     close(outPipe[0]);
@@ -73,17 +97,22 @@ std::string runSimpleSync(const std::vector<std::string> &args,
     int devnullIn = open("/dev/null", O_RDONLY);
     if (devnullIn >= 0) {
       dup2(devnullIn, STDIN_FILENO);
-      close(devnullIn);
+      if (devnullIn > STDERR_FILENO)
+        close(devnullIn);
     }
     dup2(outPipe[1], STDOUT_FILENO);
     int devnullErr = open("/dev/null", O_WRONLY);
     if (devnullErr >= 0) {
       dup2(devnullErr, STDERR_FILENO);
-      close(devnullErr);
+      if (devnullErr > STDERR_FILENO)
+        close(devnullErr);
     }
-    close(outPipe[0]);
-    close(outPipe[1]);
-    execArgv(args);
+    if (outPipe[0] > STDERR_FILENO)
+      close(outPipe[0]);
+    if (outPipe[1] > STDERR_FILENO)
+      close(outPipe[1]);
+    execvpe(exec.argv[0], exec.argv.data(), exec.envp.data());
+    _exit(127);
   }
 
   close(outPipe[1]);
@@ -180,6 +209,9 @@ int runStreamingWithPtyOrPipe(
     childOutFd = outPipe[1];
   }
 
+  // Build argv/envp BEFORE fork() to avoid post-fork heap allocations.
+  PrebuiltExec exec = buildExecArgsAndEnv(args);
+
   pid_t pid = fork();
   if (pid < 0) {
     if (useStdinPipe) {
@@ -197,22 +229,26 @@ int runStreamingWithPtyOrPipe(
     setsid();
     if (useStdinPipe) {
       dup2(inPipe[0], STDIN_FILENO);
-      close(inPipe[0]);
-      close(inPipe[1]);
+      if (inPipe[0] > STDERR_FILENO)
+        close(inPipe[0]);
+      if (inPipe[1] > STDERR_FILENO)
+        close(inPipe[1]);
     } else {
       int devnullIn = open("/dev/null", O_RDONLY);
       if (devnullIn >= 0) {
         dup2(devnullIn, STDIN_FILENO);
-        close(devnullIn);
+        if (devnullIn > STDERR_FILENO)
+          close(devnullIn);
       }
     }
     dup2(childOutFd, STDOUT_FILENO);
     dup2(childOutFd, STDERR_FILENO);
     if (childOutFd > STDERR_FILENO)
       close(childOutFd);
-    if (readFd >= 0)
+    if (readFd > STDERR_FILENO)
       close(readFd);
-    execArgv(args);
+    execvpe(exec.argv[0], exec.argv.data(), exec.envp.data());
+    _exit(127);
   }
 
   close(childOutFd);
