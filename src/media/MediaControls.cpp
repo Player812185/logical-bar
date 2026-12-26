@@ -5,12 +5,16 @@
 #include <gdk-pixbuf/gdk-pixbuf.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <limits>
 #include <linux/input-event-codes.h>
+#include <unistd.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 namespace fs = std::filesystem;
@@ -121,126 +125,126 @@ void evictStaleCaches(MediaControlsViewState &vs,
   }
 }
 
-cairo_surface_t *pixbufToCairo(GdkPixbuf *pb) {
-  if (!pb)
-    return nullptr;
+struct DecodedArt {
+  int w = 0;
+  int h = 0;
+  std::vector<uint32_t> artArgb;
+  int bw = 0;
+  int bh = 0;
+  std::vector<uint32_t> blurArgb;
+  Color dominant{0.26, 0.27, 0.35, 1.0};
+  bool loaded = false;
+};
+
+DecodedArt decodeArtPixelsFromFile(const std::string &path) {
+  DecodedArt out;
+  GError *err = nullptr;
+  GdkPixbuf *pb =
+      gdk_pixbuf_new_from_file_at_scale(path.c_str(), 228, 228, TRUE, &err);
+  if (!pb) {
+    if (err)
+      g_error_free(err);
+    return out;
+  }
+
+  // Decode main image to premultiplied ARGB32 on worker thread (no Cairo calls).
   int w = gdk_pixbuf_get_width(pb);
   int h = gdk_pixbuf_get_height(pb);
   int rs = gdk_pixbuf_get_rowstride(pb);
   int nc = gdk_pixbuf_get_n_channels(pb);
   bool hasAlpha = gdk_pixbuf_get_has_alpha(pb);
   const guchar *src = gdk_pixbuf_get_pixels(pb);
-
-  auto *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
-  int ds = cairo_image_surface_get_stride(surf);
-  guchar *dst = cairo_image_surface_get_data(surf);
-  for (int y = 0; y < h; ++y) {
-    const guchar *sr = src + y * rs;
-    uint32_t *dr = reinterpret_cast<uint32_t *>(dst + y * ds);
-    for (int x = 0; x < w; ++x) {
-      guchar r = sr[x * nc + 0];
-      guchar g = sr[x * nc + 1];
-      guchar b = sr[x * nc + 2];
-      guchar a = (hasAlpha && nc >= 4) ? sr[x * nc + 3] : 255;
-      uint32_t pr = (r * a + 127) / 255;
-      uint32_t pg = (g * a + 127) / 255;
-      uint32_t pb_ = (b * a + 127) / 255;
-      dr[x] = (static_cast<uint32_t>(a) << 24) | (pr << 16) | (pg << 8) | pb_;
+  if (w > 0 && h > 0 && src && nc >= 3) {
+    out.w = w;
+    out.h = h;
+    out.artArgb.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+    for (int y = 0; y < h; ++y) {
+      const guchar *sr = src + y * rs;
+      uint32_t *dr = out.artArgb.data() + static_cast<size_t>(y) * w;
+      for (int x = 0; x < w; ++x) {
+        guchar r = sr[x * nc + 0];
+        guchar g = sr[x * nc + 1];
+        guchar b = sr[x * nc + 2];
+        guchar a = (hasAlpha && nc >= 4) ? sr[x * nc + 3] : 255;
+        uint32_t pr = (r * a + 127) / 255;
+        uint32_t pg = (g * a + 127) / 255;
+        uint32_t pb_ = (b * a + 127) / 255;
+        dr[x] = (static_cast<uint32_t>(a) << 24) | (pr << 16) | (pg << 8) | pb_;
+      }
     }
+    out.loaded = true;
   }
-  cairo_surface_mark_dirty(surf);
-  return surf;
-}
 
-cairo_surface_t *makeBlurredSurface(GdkPixbuf *src, int bw, int bh) {
-  if (!src)
-    return nullptr;
+  // Downscale + 3-pass separable box blur for background cover art.
+  constexpr int bw = 96;
+  constexpr int bh = 36;
   GdkPixbuf *scaled =
-      gdk_pixbuf_scale_simple(src, bw, bh, GDK_INTERP_BILINEAR);
-  if (!scaled)
-    return nullptr;
-  int rs = gdk_pixbuf_get_rowstride(scaled);
-  int nc = gdk_pixbuf_get_n_channels(scaled);
-  guchar *px = gdk_pixbuf_get_pixels(scaled);
-
-  std::vector<uint8_t> tmp(bw * bh * 3);
-  std::vector<uint8_t> cur(bw * bh * 3);
-  for (int y = 0; y < bh; ++y) {
-    for (int x = 0; x < bw; ++x) {
-      cur[(y * bw + x) * 3 + 0] = px[y * rs + x * nc + 0];
-      cur[(y * bw + x) * 3 + 1] = px[y * rs + x * nc + 1];
-      cur[(y * bw + x) * 3 + 2] = px[y * rs + x * nc + 2];
-    }
-  }
-  g_object_unref(scaled);
-
-  // 3-pass separable box blur (radius 3)
-  constexpr int kR = 3;
-  for (int pass = 0; pass < 3; ++pass) {
+      gdk_pixbuf_scale_simple(pb, bw, bh, GDK_INTERP_BILINEAR);
+  if (scaled) {
+    int srs = gdk_pixbuf_get_rowstride(scaled);
+    int snc = gdk_pixbuf_get_n_channels(scaled);
+    const guchar *px = gdk_pixbuf_get_pixels(scaled);
+    std::vector<uint8_t> tmp(bw * bh * 3);
+    std::vector<uint8_t> cur(bw * bh * 3);
     for (int y = 0; y < bh; ++y) {
       for (int x = 0; x < bw; ++x) {
-        int r = 0, g = 0, b = 0, cnt = 0;
-        for (int dx = -kR; dx <= kR; ++dx) {
-          int nx = std::clamp(x + dx, 0, bw - 1);
-          size_t idx = (y * bw + nx) * 3;
-          r += cur[idx + 0];
-          g += cur[idx + 1];
-          b += cur[idx + 2];
-          ++cnt;
-        }
-        size_t oidx = (y * bw + x) * 3;
-        tmp[oidx + 0] = static_cast<uint8_t>(r / cnt);
-        tmp[oidx + 1] = static_cast<uint8_t>(g / cnt);
-        tmp[oidx + 2] = static_cast<uint8_t>(b / cnt);
+        cur[(y * bw + x) * 3 + 0] = px[y * srs + x * snc + 0];
+        cur[(y * bw + x) * 3 + 1] = px[y * srs + x * snc + 1];
+        cur[(y * bw + x) * 3 + 2] = px[y * srs + x * snc + 2];
       }
     }
+    g_object_unref(scaled);
+
+    constexpr int kR = 3;
+    for (int pass = 0; pass < 3; ++pass) {
+      for (int y = 0; y < bh; ++y) {
+        for (int x = 0; x < bw; ++x) {
+          int r = 0, g = 0, b = 0, cnt = 0;
+          for (int dx = -kR; dx <= kR; ++dx) {
+            int nx = std::clamp(x + dx, 0, bw - 1);
+            size_t idx = static_cast<size_t>(y * bw + nx) * 3;
+            r += cur[idx + 0];
+            g += cur[idx + 1];
+            b += cur[idx + 2];
+            ++cnt;
+          }
+          size_t oidx = static_cast<size_t>(y * bw + x) * 3;
+          tmp[oidx + 0] = static_cast<uint8_t>(r / cnt);
+          tmp[oidx + 1] = static_cast<uint8_t>(g / cnt);
+          tmp[oidx + 2] = static_cast<uint8_t>(b / cnt);
+        }
+      }
+      for (int y = 0; y < bh; ++y) {
+        for (int x = 0; x < bw; ++x) {
+          int r = 0, g = 0, b = 0, cnt = 0;
+          for (int dy = -kR; dy <= kR; ++dy) {
+            int ny = std::clamp(y + dy, 0, bh - 1);
+            size_t idx = static_cast<size_t>(ny * bw + x) * 3;
+            r += tmp[idx + 0];
+            g += tmp[idx + 1];
+            b += tmp[idx + 2];
+            ++cnt;
+          }
+          size_t oidx = static_cast<size_t>(y * bw + x) * 3;
+          cur[oidx + 0] = static_cast<uint8_t>(r / cnt);
+          cur[oidx + 1] = static_cast<uint8_t>(g / cnt);
+          cur[oidx + 2] = static_cast<uint8_t>(b / cnt);
+        }
+      }
+    }
+    out.bw = bw;
+    out.bh = bh;
+    out.blurArgb.resize(static_cast<size_t>(bw) * static_cast<size_t>(bh));
     for (int y = 0; y < bh; ++y) {
       for (int x = 0; x < bw; ++x) {
-        int r = 0, g = 0, b = 0, cnt = 0;
-        for (int dy = -kR; dy <= kR; ++dy) {
-          int ny = std::clamp(y + dy, 0, bh - 1);
-          size_t idx = (ny * bw + x) * 3;
-          r += tmp[idx + 0];
-          g += tmp[idx + 1];
-          b += tmp[idx + 2];
-          ++cnt;
-        }
-        size_t oidx = (y * bw + x) * 3;
-        cur[oidx + 0] = static_cast<uint8_t>(r / cnt);
-        cur[oidx + 1] = static_cast<uint8_t>(g / cnt);
-        cur[oidx + 2] = static_cast<uint8_t>(b / cnt);
+        size_t idx = static_cast<size_t>(y * bw + x) * 3;
+        out.blurArgb[static_cast<size_t>(y) * bw + x] =
+            0xFF000000u | (static_cast<uint32_t>(cur[idx + 0]) << 16) |
+            (static_cast<uint32_t>(cur[idx + 1]) << 8) |
+            static_cast<uint32_t>(cur[idx + 2]);
       }
     }
   }
-
-  auto *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, bw, bh);
-  int ds = cairo_image_surface_get_stride(surf);
-  guchar *dst = cairo_image_surface_get_data(surf);
-  for (int y = 0; y < bh; ++y) {
-    uint32_t *dr = reinterpret_cast<uint32_t *>(dst + y * ds);
-    for (int x = 0; x < bw; ++x) {
-      size_t idx = (y * bw + x) * 3;
-      dr[x] = 0xFF000000u | (static_cast<uint32_t>(cur[idx + 0]) << 16) |
-              (static_cast<uint32_t>(cur[idx + 1]) << 8) |
-              static_cast<uint32_t>(cur[idx + 2]);
-    }
-  }
-  cairo_surface_mark_dirty(surf);
-  return surf;
-}
-
-CoverArtCacheEntry loadArtFromFile(const std::string &path) {
-  CoverArtCacheEntry out;
-  GError *err = nullptr;
-  GdkPixbuf *pb = gdk_pixbuf_new_from_file_at_scale(path.c_str(), 228, 228,
-                                                    TRUE, &err);
-  if (!pb) {
-    if (err)
-      g_error_free(err);
-    return out;
-  }
-  out.art = pixbufToCairo(pb);
-  out.blurred = makeBlurredSurface(pb, 96, 36);
 
   GdkPixbuf *one = gdk_pixbuf_scale_simple(pb, 1, 1, GDK_INTERP_BILINEAR);
   if (one) {
@@ -249,9 +253,43 @@ CoverArtCacheEntry loadArtFromFile(const std::string &path) {
     g_object_unref(one);
   }
   g_object_unref(pb);
+  return out;
+}
+
+cairo_surface_t *createCairoFromArgb(int w, int h,
+                                     const std::vector<uint32_t> &px) {
+  if (w <= 0 || h <= 0 ||
+      px.size() < static_cast<size_t>(w) * static_cast<size_t>(h)) {
+    return nullptr;
+  }
+  auto *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+  if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+    if (surf)
+      cairo_surface_destroy(surf);
+    return nullptr;
+  }
+  int ds = cairo_image_surface_get_stride(surf);
+  guchar *dst = cairo_image_surface_get_data(surf);
+  for (int y = 0; y < h; ++y) {
+    std::memcpy(dst + y * ds, px.data() + static_cast<size_t>(y) * w,
+                static_cast<size_t>(w) * sizeof(uint32_t));
+  }
+  cairo_surface_mark_dirty(surf);
+  return surf;
+}
+
+CoverArtCacheEntry finalizeArtOnMainThread(const DecodedArt &dec) {
+  CoverArtCacheEntry out;
+  out.dominant = dec.dominant;
+  if (!dec.loaded)
+    return out;
+  out.art = createCairoFromArgb(dec.w, dec.h, dec.artArgb);
+  out.blurred = createCairoFromArgb(dec.bw, dec.bh, dec.blurArgb);
   out.loaded = (out.art != nullptr);
   return out;
 }
+
+std::atomic<uint64_t> gTmpDownloadSeq{1};
 
 struct HslColor {
   double h = 0.0; // 0..1
@@ -374,7 +412,9 @@ void drawSpectrumVisualizer(cairo_t *cr, const Rect &card,
 
   // 5-tap moving average smoothing matching WaveVisualizer.qml (smoothing = 2)
   constexpr int kSmooth = 2;
-  std::vector<double> smooth(n, 0.0);
+  constexpr size_t kMaxBands = 64;
+  n = std::min(n, kMaxBands);
+  std::array<double, kMaxBands> smooth{};
   double maxSmooth = 0.0;
   for (size_t i = 0; i < n; ++i) {
     double sum = 0.0;
@@ -910,38 +950,68 @@ void MediaControls::ensureArtLoaded(const MprisState &p) {
     return;
   if (vs_.artCache.find(p.artUrl) != vs_.artCache.end())
     return;
+  if (downloadingUrls_.count(p.artUrl) > 0)
+    return;
+
+  uint64_t now = steadyNowMs();
+  auto fit = failedUrls_.find(p.artUrl);
+  if (fit != failedUrls_.end()) {
+    if (now < fit->second)
+      return;
+    failedUrls_.erase(fit);
+  }
+
   std::string local = filePathFromUrl(p.artUrl);
+  if (local.empty() && !p.artUrl.empty() && p.artUrl[0] == '/')
+    local = p.artUrl;
   if (!local.empty()) {
-    setArtCacheEntry(vs_, p.artUrl, loadArtFromFile(local));
+    downloadingUrls_.insert(p.artUrl);
+    std::string url = p.artUrl;
+    auto alive = alive_;
+    auto decoded = std::make_shared<DecodedArt>();
+    svc_.runner.runJob(
+        [local, decoded]() { *decoded = decodeArtPixelsFromFile(local); },
+        [this, alive, url, decoded]() {
+          if (!*alive)
+            return;
+          downloadingUrls_.erase(url);
+          if (decoded->loaded) {
+            failedFileRetries_.erase(url);
+            failedUrls_.erase(url);
+            setArtCacheEntry(vs_, url, finalizeArtOnMainThread(*decoded));
+            evictStaleCaches(vs_, svc_.mpris.players());
+          } else {
+            int retries = ++failedFileRetries_[url];
+            if (retries < 3) {
+              failedUrls_[url] = steadyNowMs() + 250;
+            } else {
+              failedFileRetries_.erase(url);
+              if (failedUrls_.size() >= 32)
+                failedUrls_.erase(failedUrls_.begin());
+              failedUrls_[url] = steadyNowMs() + 10000;
+            }
+          }
+          requestRedraw();
+        });
     return;
   }
+
   if (p.artUrl.rfind("http://", 0) == 0 ||
       p.artUrl.rfind("https://", 0) == 0) {
-    uint64_t now = steadyNowMs();
-    auto fit = failedUrls_.find(p.artUrl);
-    if (fit != failedUrls_.end()) {
-      if (now < fit->second)
-        return;
-      failedUrls_.erase(fit);
-    }
     std::string dest = urlToLocalCachePath(p.artUrl);
-    if (downloadingUrls_.count(p.artUrl) > 0)
-      return;
     std::error_code ec;
     if (fs::exists(dest, ec) && fs::file_size(dest, ec) > 0) {
       downloadingUrls_.insert(p.artUrl);
       std::string url = p.artUrl;
       auto alive = alive_;
-      auto loaded = std::make_shared<CoverArtCacheEntry>();
+      auto decoded = std::make_shared<DecodedArt>();
       svc_.runner.runJob(
-          [dest, loaded]() { *loaded = loadArtFromFile(dest); },
-          [this, alive, url, loaded]() {
-            if (!*alive) {
-              destroyArtEntry(*loaded);
+          [dest, decoded]() { *decoded = decodeArtPixelsFromFile(dest); },
+          [this, alive, url, decoded]() {
+            if (!*alive)
               return;
-            }
             downloadingUrls_.erase(url);
-            setArtCacheEntry(vs_, url, *loaded);
+            setArtCacheEntry(vs_, url, finalizeArtOnMainThread(*decoded));
             evictStaleCaches(vs_, svc_.mpris.players());
             requestRedraw();
           });
@@ -950,12 +1020,14 @@ void MediaControls::ensureArtLoaded(const MprisState &p) {
     fs::create_directories(fs::path(dest).parent_path(), ec);
     downloadingUrls_.insert(p.artUrl);
     std::string url = p.artUrl;
-    std::string tmpDest = dest + ".tmp";
+    uint64_t seq = gTmpDownloadSeq.fetch_add(1, std::memory_order_relaxed);
+    std::string tmpDest = dest + "." + std::to_string(getpid()) + "." +
+                          std::to_string(seq) + ".tmp";
     auto alive = alive_;
-    auto loaded = std::make_shared<CoverArtCacheEntry>();
+    auto decoded = std::make_shared<DecodedArt>();
     auto ok = std::make_shared<bool>(false);
     svc_.runner.runJob(
-        [url, dest, tmpDest, loaded, ok]() {
+        [url, dest, tmpDest, decoded, ok]() {
           int code = -1;
           ProcessRunner::runSync({"curl", "-4", "-sSL", "--max-time", "8", "-o",
                                   tmpDest, "--", url},
@@ -965,25 +1037,22 @@ void MediaControls::ensureArtLoaded(const MprisState &p) {
               fs::file_size(tmpDest, ec2) > 0) {
             fs::rename(tmpDest, dest, ec2);
             if (!ec2) {
-              *loaded = loadArtFromFile(dest);
-              *ok = true;
+              *decoded = decodeArtPixelsFromFile(dest);
+              *ok = decoded->loaded;
               return;
             }
           }
           fs::remove(tmpDest, ec2);
         },
-        [this, alive, url, loaded, ok]() {
-          if (!*alive) {
-            destroyArtEntry(*loaded);
+        [this, alive, url, decoded, ok]() {
+          if (!*alive)
             return;
-          }
           downloadingUrls_.erase(url);
           if (*ok) {
             failedUrls_.erase(url);
-            setArtCacheEntry(vs_, url, *loaded);
+            setArtCacheEntry(vs_, url, finalizeArtOnMainThread(*decoded));
             evictStaleCaches(vs_, svc_.mpris.players());
           } else {
-            destroyArtEntry(*loaded);
             if (failedUrls_.size() >= 32)
               failedUrls_.erase(failedUrls_.begin());
             failedUrls_[url] = steadyNowMs() + 30000;
@@ -1150,9 +1219,17 @@ void MediaControls::tick(uint64_t nowMs) {
       if (pa.displayBands.size() != AudioSpectrumService::kNumBands) {
         pa.displayBands.assign(AudioSpectrumService::kNumBands, 0.0);
       }
-      if (std::abs(p.positionSec - pa.lastPosSec) > 0.25 || !p.isPlaying) {
+      if (!p.isPlaying || pa.lastPosSyncMs == 0) {
         pa.lastPosSec = p.positionSec;
         pa.lastPosSyncMs = nowMs;
+      } else if (nowMs >= pa.seekHoldUntilMs) {
+        double interp =
+            pa.lastPosSec +
+            std::max(0.0, static_cast<double>(nowMs - pa.lastPosSyncMs) / 1000.0);
+        if (std::abs(p.positionSec - interp) > 0.45) {
+          pa.lastPosSec = p.positionSec;
+          pa.lastPosSyncMs = nowMs;
+        }
       }
       if (curTitle != pa.lastTitle) {
         pa.prevTitle = pa.lastTitle;
@@ -1230,6 +1307,11 @@ void MediaControls::requestRedraw() {
     surface_.requestFrame();
 }
 
+void MediaControls::preloadArtForPlayers() {
+  for (const auto &p : svc_.mpris.players())
+    ensureArtLoaded(p);
+}
+
 void MediaControls::render(cairo_t *cr, int w, int h) {
   renderMediaControls(cr, svc_, w, h, vs_, steadyNowMs());
 }
@@ -1275,7 +1357,12 @@ void MediaControls::handleButton(uint32_t btn, bool pressed, double x,
       for (const auto &h : vs_.hits) {
         if (h.kind == MediaHitKind::SeekSlider &&
             h.dbusName == vs_.dragPlayer) {
-          svc_.mpris.seekTo(vs_.dragSeekFrac * h.durationSec, h.dbusName);
+          double targetSec = vs_.dragSeekFrac * h.durationSec;
+          auto &pa = vs_.playerAnims[h.dbusName];
+          pa.lastPosSec = targetSec;
+          pa.lastPosSyncMs = now;
+          pa.seekHoldUntilMs = now + 450;
+          svc_.mpris.seekTo(targetSec, h.dbusName);
           break;
         }
       }

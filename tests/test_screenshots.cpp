@@ -7,6 +7,7 @@
 #include "session/SessionScreen.hpp"
 #include "services/ProcessRunner.hpp"
 #include "sidebar_left/SidebarLeftRender.hpp"
+#include "sidebar_right/SidebarRight.hpp"
 #include "sidebar_right/SidebarRightRender.hpp"
 #include "ui/BarPrimitives.hpp"
 #include "ui/TextFieldController.hpp"
@@ -15,6 +16,7 @@
 
 #include <algorithm>
 #include <cairo/cairo.h>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +26,9 @@
 #include <limits>
 #include <poll.h>
 #include <string>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #define CHECK(expr)                                                            \
   do {                                                                         \
@@ -2260,6 +2265,264 @@ void testSessionScreenSnapshot() {
   std::cout << "[PASS] testSessionScreenSnapshot\n";
 }
 
+void testQuickTileSpringSmoothness() {
+  // Verify sub-millisecond SpringValue advances smoothly at 165 Hz / 240 Hz
+  // without integer millisecond dt plateaus or premature snap jumps.
+  lbar::SpringValue s{0.0};
+  const double dt165 = 1000.0 / 165.0; // ~6.0606 ms
+  const double dt240 = 1000.0 / 240.0; // ~4.1667 ms
+  double t = 1000.25;
+  s.animateTo(1.0, lbar::motion::effectsDefault(), t);
+  double prev = s.value();
+  for (int i = 1; i <= 12; ++i) {
+    t += dt165;
+    s.update(t);
+    CHECK(s.value() > prev);
+    prev = s.value();
+  }
+  CHECK(s.running());
+
+  lbar::SpringValue s2{0.0};
+  t = 5000.125;
+  s2.animateTo(100.0, lbar::motion::pixelSpatialFast(), t);
+  double prev2 = s2.value();
+  double maxStep = 0.0;
+  for (int i = 1; i <= 40; ++i) {
+    t += dt240;
+    s2.update(t);
+    double step = std::abs(s2.value() - prev2);
+    if (i > 1)
+      CHECK(step > 0.0 || !s2.running());
+    maxStep = std::max(maxStep, step);
+    prev2 = s2.value();
+  }
+  CHECK(maxStep > 1.0);
+
+  // Verify SymbolFontKey + drawSymbol renders smoothly across 101 FILL steps
+  auto *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 128, 128);
+  cairo_t *cr = cairo_create(surf);
+  for (int i = 0; i <= 100; ++i) {
+    lbar::ui::drawSymbol(cr, "wifi", 22.0, lbar::Color{1, 1, 1, 1},
+                         64.0 + i * 0.01, 64.0, i / 100.0);
+  }
+  cairo_destroy(cr);
+  cairo_surface_destroy(surf);
+
+  // Verify closing dialog (activeDialog == None, dialogFrac > 0.01) does NOT
+  // register blocking dialog hit zones over SysSettings / Quick Tiles.
+  lbar::BarServices svc;
+  setupRefBarFixture(svc, true);
+  lbar::sr::SidebarRightViewState vs;
+  vs.useLiveAnims = true;
+  vs.activeDialog = lbar::RightDialogKind::None;
+  vs.renderedDialog = lbar::RightDialogKind::Wifi;
+  vs.dialogFrac = 0.5;
+  auto *srSurf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 460, 1000);
+  cairo_t *scr = cairo_create(srSurf);
+  lbar::sr::renderSidebarRight(scr, svc, 460, 1000, vs, 0);
+  cairo_destroy(scr);
+  cairo_surface_destroy(srSurf);
+  bool foundSysSettings = false;
+  for (const auto &h : vs.hits) {
+    CHECK(h.kind != lbar::sr::SrHitKind::DialogScrim);
+    CHECK(h.kind != lbar::sr::SrHitKind::DialogClose);
+    if (h.kind == lbar::sr::SrHitKind::SysSettings)
+      foundSysSettings = true;
+  }
+  CHECK(foundSysSettings);
+
+  // Verify lastTileRects retains its bucket table across repeated frames.
+  lbar::sr::SidebarRightViewState vs2;
+  vs2.useLiveAnims = true;
+  auto *srSurf2 = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 460, 1000);
+  for (int i = 0; i < 3; ++i) {
+    cairo_t *c2 = cairo_create(srSurf2);
+    lbar::sr::renderSidebarRight(c2, svc, 460, 1000, vs2, i * 16);
+    cairo_destroy(c2);
+  }
+  cairo_surface_destroy(srSurf2);
+  CHECK(!vs2.lastTileRects.empty());
+  std::cout << "[PASS] testQuickTileSpringSmoothness\n";
+}
+
+void testLogicalSettingsLaunchAndSidebarClicks() {
+  // 1. Non-existent executable reports failure without leaving zombies.
+  std::string err;
+  bool okMissing = lbar::ProcessRunner::spawnDetached(
+      {"/nonexistent/logical-settings-missing-bin"}, &err);
+  CHECK(!okMissing);
+  CHECK(!err.empty());
+
+  // 2. Valid short-lived command succeeds and leaves no zombie child.
+  //    (GdkPixbuf/glycin may keep a live loader child, so WNOHANG can be 0.)
+  std::string err2;
+  bool okTrue = lbar::ProcessRunner::spawnDetached({"/bin/true"}, &err2);
+  CHECK(okTrue);
+  int st = 0;
+  pid_t wr = waitpid(-1, &st, WNOHANG);
+  if (wr > 0) {
+    std::cerr << "Unexpected unreaped child pid=" << wr << "\n";
+  }
+  CHECK(wr == 0 || (wr == -1 && errno == ECHILD));
+
+  // 3. Mock logical-settings.sock verifies "open" + "open app logical-bar"
+  //    handoff across two separate connections (matching logical-settings IPC).
+  std::string tmpDir =
+      "/tmp/lbar-settings-test-" + std::to_string(getpid());
+  fs::create_directories(tmpDir);
+  std::string sockPath = tmpDir + "/logical-settings.sock";
+  const char *prevXdg = std::getenv("XDG_RUNTIME_DIR");
+  std::string savedXdg = prevXdg ? prevXdg : "";
+  const char *prevHypr = std::getenv("HYPRLAND_INSTANCE_SIGNATURE");
+  std::string savedHypr = prevHypr ? prevHypr : "";
+  setenv("XDG_RUNTIME_DIR", tmpDir.c_str(), 1);
+  unsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+
+  int listenFd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  CHECK(listenFd >= 0);
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  CHECK(sockPath.size() < sizeof(addr.sun_path));
+  std::strncpy(addr.sun_path, sockPath.c_str(), sizeof(addr.sun_path) - 1);
+  unlink(sockPath.c_str());
+  CHECK(bind(listenFd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0);
+  CHECK(listen(listenFd, 4) == 0);
+
+  lbar::WaylandApp wl;
+  lbar::BarServices svc;
+  setupRefBarFixture(svc, true);
+  lbar::sr::SidebarRight sr(wl, svc);
+  // Click SysSettings while bottomExpanded is true: must collapse bottom widget
+  // AND still launch logical-settings instead of swallowing the click.
+  sr.viewState().bottomExpanded = true;
+  auto *srSurf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 460, 1000);
+  cairo_t *scr = cairo_create(srSurf);
+  lbar::sr::renderSidebarRight(scr, svc, 460, 1000, sr.viewState(), 0);
+  cairo_destroy(scr);
+  cairo_surface_destroy(srSurf);
+  lbar::Rect settingsHit{};
+  for (const auto &h : sr.viewState().hits) {
+    if (h.kind == lbar::sr::SrHitKind::SysSettings)
+      settingsHit = h.rect;
+  }
+  CHECK(settingsHit.h >= 39.5);
+  CHECK(!sr.viewState().bottomCardRect.contains(
+      settingsHit.x + settingsHit.w * 0.5,
+      settingsHit.y + settingsHit.h * 0.5));
+  double sx = settingsHit.x + settingsHit.w * 0.5;
+  double sy = settingsHit.y + settingsHit.h * 0.5;
+  sr.simulatePointerButton(272 /* BTN_LEFT */, true, sx, sy);
+  sr.simulatePointerButton(272 /* BTN_LEFT */, false, sx, sy);
+  CHECK(!sr.viewState().bottomExpanded);
+
+  std::vector<std::string> received;
+  for (int attempt = 0; attempt < 100 && received.size() < 2; ++attempt) {
+    pollfd pfd{listenFd, POLLIN, 0};
+    if (poll(&pfd, 1, 20) > 0 && (pfd.revents & POLLIN)) {
+      int cfd = accept(listenFd, nullptr, nullptr);
+      if (cfd >= 0) {
+        char buf[256]{};
+        ssize_t n = read(cfd, buf, sizeof(buf) - 1);
+        close(cfd);
+        if (n > 0) {
+          std::string s(buf, static_cast<size_t>(n));
+          while (!s.empty() && (s.back() == '\n' || s.back() == '\r'))
+            s.pop_back();
+          received.push_back(std::move(s));
+        }
+      }
+    }
+  }
+  close(listenFd);
+  unlink(sockPath.c_str());
+  fs::remove_all(tmpDir);
+  if (!savedXdg.empty())
+    setenv("XDG_RUNTIME_DIR", savedXdg.c_str(), 1);
+  else
+    unsetenv("XDG_RUNTIME_DIR");
+  if (!savedHypr.empty())
+    setenv("HYPRLAND_INSTANCE_SIGNATURE", savedHypr.c_str(), 1);
+
+  CHECK(received.size() == 2);
+  CHECK(received[0] == "open");
+  CHECK(received[1] == "open app logical-bar");
+  std::cout << "[PASS] testLogicalSettingsLaunchAndSidebarClicks\n";
+}
+
+void testAsyncMediaAndSpectrum() {
+  lbar::BarServices svc;
+  setupRefBarFixture(svc, true);
+
+  // Verify spectrum stop() never stalls and parseCavaLine handles chunks cleanly.
+  CHECK(svc.spectrum.parseCavaLineForTest("100;500;900;"));
+  svc.spectrum.stop();
+
+  // Create a temporary 64x64 cover PNG and verify file:// loading is async.
+  std::string pngPath =
+      "/tmp/lbar-test-cover-" + std::to_string(getpid()) + ".png";
+  {
+    auto *tmp = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 64, 64);
+    cairo_t *tcr = cairo_create(tmp);
+    cairo_set_source_rgb(tcr, 0.25, 0.55, 0.85);
+    cairo_paint(tcr);
+    cairo_destroy(tcr);
+    CHECK(cairo_surface_write_to_png(tmp, pngPath.c_str()) ==
+          CAIRO_STATUS_SUCCESS);
+    cairo_surface_destroy(tmp);
+  }
+
+  // Verify MPRIS snapshot & state recompute + async file:// cover art decode.
+  lbar::MprisState p{};
+  p.hasPlayer = true;
+  p.isPlaying = true;
+  p.canSeek = true;
+  p.dbusName = "org.mpris.MediaPlayer2.test";
+  p.identity = "Test Player";
+  p.trackTitle = "Smooth Track";
+  p.trackArtist = "Artist";
+  p.artUrl = "file://" + pngPath;
+  p.positionSec = 12.0;
+  p.lengthSec = 180.0;
+  svc.mpris.setSnapshotPlayers({p});
+  CHECK(svc.mpris.state().trackTitle == "Smooth Track");
+
+  lbar::WaylandApp wl;
+  lbar::media::MediaControls mc(wl, svc);
+  mc.preloadArtForPlayers();
+  CHECK(mc.viewState().artCache.empty());
+
+  int runnerFd = svc.runner.wakeupFd();
+  CHECK(runnerFd >= 0);
+  for (int attempt = 0; attempt < 100 && mc.viewState().artCache.empty();
+       ++attempt) {
+    pollfd pfd{runnerFd, POLLIN, 0};
+    if (poll(&pfd, 1, 20) > 0 && (pfd.revents & POLLIN)) {
+      svc.runner.processCompleted();
+    }
+  }
+  auto ait = mc.viewState().artCache.find(p.artUrl);
+  CHECK(ait != mc.viewState().artCache.end());
+  CHECK(ait->second.loaded);
+  CHECK(ait->second.art != nullptr);
+  CHECK(ait->second.blurred != nullptr);
+
+  auto &pa = mc.viewState().playerAnims[p.dbusName];
+  pa.initialized = true;
+  pa.displayBands.assign(lbar::AudioSpectrumService::kNumBands, 0.5);
+  auto *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 440, 160);
+  cairo_t *cr = cairo_create(surf);
+  lbar::media::renderMediaControls(cr, svc, 440, 160, mc.viewState(), 1000);
+  cairo_destroy(cr);
+  cairo_surface_destroy(surf);
+  unlink(pngPath.c_str());
+
+  // Verify HyprlandService default & pointer construction + icon clearCaches.
+  lbar::HyprlandService hypr(&svc.runner);
+  CHECK(hypr.eventFd() == -1);
+  svc.icons.clearCaches();
+  std::cout << "[PASS] testAsyncMediaAndSpectrum\n";
+}
+
 } // namespace
 
 int main() {
@@ -2272,6 +2535,9 @@ int main() {
   testOsdAndMediaSnapshots();
   testClockFontAndMidAnimations();
   testSessionScreenSnapshot();
+  testQuickTileSpringSmoothness();
+  testLogicalSettingsLaunchAndSidebarClicks();
+  testAsyncMediaAndSpectrum();
   lbar::ui::clearPrimitiveCaches();
   std::cout << "ALL TESTS PASSED\n";
   return 0;

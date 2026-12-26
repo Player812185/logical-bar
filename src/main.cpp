@@ -143,6 +143,8 @@ int main(int argc, char **argv) {
     sidebarLeft.requestRedraw();
     sidebarRight.requestRedraw();
   };
+  svc.spectrum.onUpdated = [&]() { mediaControls.requestRedraw(); };
+  svc.timers.onChanged = [&]() { sidebarRight.requestRedraw(); };
   svc.cfg.onConfigChanged = [&]() {
     svc.resources.setUpdateInterval(svc.cfg.config().resourcesUpdateInterval);
     svc.mpris.setFilterDuplicates(svc.cfg.config().mediaFilterDuplicatePlayers);
@@ -170,6 +172,7 @@ int main(int argc, char **argv) {
     sidebarRight.requestRedraw();
   };
   svc.cfg.onThemeChanged = [&]() {
+    svc.icons.clearCaches();
     redrawBars();
     osd.requestRedraw();
     mediaControls.requestRedraw();
@@ -251,17 +254,18 @@ int main(int argc, char **argv) {
   std::vector<pollfd> fds;
   fds.reserve(16);
   while (gRunning) {
-    uint64_t now = lbar::steadyNowMs();
+    double nowF = lbar::steadyNowMsF();
+    uint64_t now = static_cast<uint64_t>(nowF);
     wl.tick(now);
     svc.tickAll(now);
     popups.tick(now);
     osd.tick(now);
     sessionScreen.tick(now);
     mediaControls.tick(now);
-    sidebarLeft.tick(now);
-    sidebarRight.tick(now);
+    sidebarLeft.tick(nowF);
+    sidebarRight.tick(nowF);
     for (auto &b : bars)
-      b->tick(now);
+      b->tick(nowF);
 
     if (!gRunning)
       break;
@@ -295,6 +299,7 @@ int main(int argc, char **argv) {
     int runnerFd = svc.runner.wakeupFd();
     int pkgFd = svc.packages.wakeupFd();
     int trayFd = svc.tray.busFd();
+    int mprisFd = svc.mpris.busFd();
     int specFd = svc.spectrum.fd();
     int qtFd = svc.quickToggles.inotifyFd();
 
@@ -312,6 +317,7 @@ int main(int argc, char **argv) {
     addFd(runnerFd);
     addFd(pkgFd);
     addFd(trayFd);
+    addFd(mprisFd);
     addFd(specFd);
     addFd(qtFd);
 
@@ -330,6 +336,8 @@ int main(int argc, char **argv) {
       } else if (p.revents & (POLLIN | POLLERR | POLLHUP)) {
         if (p.fd == trayFd)
           svc.tray.processBusEvents();
+        else if (p.fd == mprisFd)
+          svc.mpris.processBusEvents();
         else if (p.fd == specFd)
           svc.spectrum.processEvents();
         else if (p.fd == hyprFd)

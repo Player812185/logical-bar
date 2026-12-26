@@ -13,6 +13,7 @@
 #include <limits>
 #include <sys/prctl.h>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -84,9 +85,18 @@ void fftInPlace(std::vector<std::complex<double>> &buf) {
 
 bool spawnStdoutPipe(const std::vector<std::string> &args, pid_t &pidOut,
                      int &fdOut) {
+  if (args.empty())
+    return false;
   int pipefd[2];
   if (pipe2(pipefd, O_NONBLOCK | O_CLOEXEC) != 0)
     return false;
+
+  // Build argv BEFORE fork() to avoid post-fork heap allocations.
+  std::vector<char *> argv;
+  argv.reserve(args.size() + 1);
+  for (const auto &a : args)
+    argv.push_back(const_cast<char *>(a.c_str()));
+  argv.push_back(nullptr);
 
   pid_t pid = fork();
   if (pid < 0) {
@@ -105,16 +115,14 @@ bool spawnStdoutPipe(const std::vector<std::string> &args, pid_t &pidOut,
     if (devnull >= 0) {
       dup2(devnull, STDIN_FILENO);
       dup2(devnull, STDERR_FILENO);
-      close(devnull);
+      if (devnull > STDERR_FILENO)
+        close(devnull);
     }
-    close(pipefd[0]);
-    close(pipefd[1]);
+    if (pipefd[0] > STDERR_FILENO)
+      close(pipefd[0]);
+    if (pipefd[1] > STDERR_FILENO)
+      close(pipefd[1]);
 
-    std::vector<char *> argv;
-    argv.reserve(args.size() + 1);
-    for (const auto &a : args)
-      argv.push_back(const_cast<char *>(a.c_str()));
-    argv.push_back(nullptr);
     execvp(argv[0], argv.data());
     _exit(127);
   }
@@ -177,22 +185,26 @@ void AudioSpectrumService::closePipeAndReap() {
     pipeFd_ = -1;
   }
   if (pid_ > 0) {
-    kill(pid_, SIGTERM);
-    int status = 0;
-    bool reaped = false;
-    for (int i = 0; i < 10; ++i) {
-      pid_t r = waitpid(pid_, &status, WNOHANG);
-      if (r == pid_ || r < 0) {
-        reaped = true;
-        break;
-      }
-      usleep(5000);
-    }
-    if (!reaped) {
-      kill(pid_, SIGKILL);
-      waitpid(pid_, &status, 0);
-    }
+    pid_t pid = pid_;
     pid_ = -1;
+    kill(pid, SIGTERM);
+    int status = 0;
+    pid_t r = waitpid(pid, &status, WNOHANG);
+    if (r == 0) {
+      // Reap asynchronously so closing MediaControls never blocks the UI thread.
+      std::thread([pid]() {
+        int st = 0;
+        for (int i = 0; i < 10; ++i) {
+          pid_t wr = waitpid(pid, &st, WNOHANG);
+          if (wr == pid || wr < 0)
+            return;
+          usleep(5000);
+        }
+        kill(pid, SIGKILL);
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+        }
+      }).detach();
+    }
   }
 }
 
@@ -320,14 +332,17 @@ void AudioSpectrumService::processCavaBytes(const char *data, size_t len) {
   lineBuf_.append(data, len);
   uint64_t now = steadyNowMs();
   bool gotFrame = false;
+  size_t start = 0;
   size_t nl = 0;
-  while ((nl = lineBuf_.find('\n')) != std::string::npos) {
-    std::string_view line(lineBuf_.data(), nl);
+  while ((nl = lineBuf_.find('\n', start)) != std::string::npos) {
+    std::string_view line(lineBuf_.data() + start, nl - start);
     if (parseCavaLine(line, now))
       gotFrame = true;
-    lineBuf_.erase(0, nl + 1);
+    start = nl + 1;
   }
-  if (lineBuf_.size() > 8192)
+  if (start > 0)
+    lineBuf_.erase(0, start);
+  if (lineBuf_.size() > 65536)
     lineBuf_.clear();
   if (gotFrame && onUpdated)
     onUpdated();

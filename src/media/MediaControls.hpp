@@ -45,6 +45,7 @@ struct PlayerAnimState {
   bool initialized = false;
   double lastPosSec = 0.0;
   uint64_t lastPosSyncMs = 0;
+  uint64_t seekHoldUntilMs = 0;
 };
 
 struct MediaControlsViewState {
@@ -76,7 +77,13 @@ public:
   MediaControls(WaylandApp &wl, BarServices &svc);
   ~MediaControls();
 
-  void setOutput(OutputInfo *out) { output_ = out; }
+  void setOutput(OutputInfo *out) {
+    if (output_ == out)
+      return;
+    output_ = out;
+    if (open_ && surface_.isCreated())
+      close();
+  }
   void open(double anchorCenterX = -1.0);
   void close();
   void toggle(double anchorCenterX = -1.0);
@@ -86,6 +93,7 @@ public:
   void tick(uint64_t nowMs);
   uint64_t nextWakeupMs(uint64_t nowMs) const;
   void requestRedraw();
+  void preloadArtForPlayers();
 
   MediaControlsViewState &viewState() { return vs_; }
   std::function<void()> onStateChanged;
@@ -108,6 +116,7 @@ private:
   SpringValue openAnim_{1.0};
   std::unordered_set<std::string> downloadingUrls_;
   std::unordered_map<std::string, uint64_t> failedUrls_;
+  std::unordered_map<std::string, int> failedFileRetries_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   bool open_ = false;
   double anchorCenterX_ = -1.0;

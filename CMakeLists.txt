@@ -7,6 +7,24 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(GNUInstallDirs)
 include(CTest)
+include(CheckCXXSourceCompiles)
+
+option(LOGICAL_BAR_SANITIZE "Build with Address/UndefinedBehavior sanitizers" OFF)
+set(LBAR_SANITIZE_FLAGS "")
+if(LOGICAL_BAR_SANITIZE)
+    set(CMAKE_REQUIRED_FLAGS "-fsanitize=address,undefined")
+    set(CMAKE_REQUIRED_LINK_OPTIONS "-fsanitize=address,undefined")
+    check_cxx_source_compiles("int main() { return 0; }" LBAR_HAS_ASAN_UBSAN)
+    unset(CMAKE_REQUIRED_FLAGS)
+    unset(CMAKE_REQUIRED_LINK_OPTIONS)
+    if(LBAR_HAS_ASAN_UBSAN)
+        set(LBAR_SANITIZE_FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer -g)
+        message(STATUS "logical-bar: enabling -fsanitize=address,undefined")
+    else()
+        set(LBAR_SANITIZE_FLAGS -fsanitize=undefined -fsanitize-trap=all -D_GLIBCXX_ASSERTIONS -fno-omit-frame-pointer -g)
+        message(STATUS "logical-bar: libasan/libubsan runtime libraries not installed; falling back to inline trapping UBSan (-fsanitize=undefined -fsanitize-trap=all -D_GLIBCXX_ASSERTIONS)")
+    endif()
+endif()
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
@@ -55,6 +73,10 @@ add_wayland_protocol(viewporter)
 add_wayland_protocol(fractional-scale-v1)
 
 add_subdirectory(libs/logical-pkg)
+if(LBAR_SANITIZE_FLAGS)
+    target_compile_options(logical_pkg PRIVATE ${LBAR_SANITIZE_FLAGS})
+    target_link_options(logical_pkg PUBLIC ${LBAR_SANITIZE_FLAGS})
+endif()
 
 add_library(logical_bar_core STATIC
     ${PROTO_SRCS}
@@ -115,8 +137,11 @@ target_compile_definitions(logical_bar_core PUBLIC
 )
 
 target_compile_options(logical_bar_core PRIVATE
-    $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wno-unused-parameter -O2>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wno-unused-parameter -O2 ${LBAR_SANITIZE_FLAGS}>
 )
+if(LBAR_SANITIZE_FLAGS)
+    target_link_options(logical_bar_core PUBLIC ${LBAR_SANITIZE_FLAGS})
+endif()
 
 target_link_libraries(logical_bar_core PUBLIC
     logical-ui::logical-ui
@@ -136,7 +161,7 @@ add_executable(logical-bar
 )
 
 target_compile_options(logical-bar PRIVATE
-    -Wall -Wextra -Wno-unused-parameter -O2
+    -Wall -Wextra -Wno-unused-parameter -O2 ${LBAR_SANITIZE_FLAGS}
 )
 
 target_link_libraries(logical-bar PRIVATE
@@ -151,7 +176,7 @@ if(BUILD_TESTING)
         LOGICAL_BAR_SNAPSHOT_DIR="${CMAKE_CURRENT_BINARY_DIR}/snapshots"
     )
     target_compile_options(logical-bar-tests PRIVATE
-        -Wall -Wextra -Wno-unused-parameter -O2
+        -Wall -Wextra -Wno-unused-parameter -O2 ${LBAR_SANITIZE_FLAGS}
     )
     target_link_libraries(logical-bar-tests PRIVATE
         logical_bar_core

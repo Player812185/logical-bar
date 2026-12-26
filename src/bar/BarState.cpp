@@ -28,9 +28,9 @@ std::string GlobalBarState::cyclePowerProfile() {
 }
 
 BarServices::BarServices()
-    : audio(runner), brightness(runner), mpris(runner), battery(runner),
-      network(runner), bluetooth(runner), weather(runner), tray(runner),
-      quickToggles(runner), translator(runner) {}
+    : hyprland(&runner), audio(runner), brightness(runner), mpris(runner),
+      battery(runner), network(runner), bluetooth(runner), weather(runner),
+      tray(runner), quickToggles(runner), translator(runner) {}
 
 void BarServices::initAll() {
   cfg.init();
@@ -70,7 +70,6 @@ void BarServices::initAll() {
   recording.onChanged = notify;
   hyprland.onStateChanged = notify;
   audio.onChanged = notify;
-  spectrum.onUpdated = notify;
   brightness.onChanged = notify;
   mpris.onChanged = notify;
   battery.onChanged = notify;
@@ -79,7 +78,6 @@ void BarServices::initAll() {
   weather.onChanged = notify;
   tray.onChanged = notify;
   notifications.onChanged = notify;
-  timers.onChanged = notify;
   quickToggles.onChanged = notify;
   translator.onChanged = notify;
 }

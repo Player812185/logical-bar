@@ -6,7 +6,12 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
+
+struct sd_bus;
+struct sd_bus_slot;
+struct sd_bus_message;
 
 namespace lbar {
 
@@ -31,6 +36,8 @@ public:
   ~MprisService();
 
   void init(bool filterDuplicates = true);
+  int busFd() const;
+  void processBusEvents();
   void setFilterDuplicates(bool f) { filterDuplicates_ = f; }
   void setFastPoll(bool fast);
   void refresh();
@@ -54,15 +61,27 @@ private:
   std::vector<MprisState>
   filterDuplicatePlayers(const std::vector<MprisState> &raw) const;
   void callMethod(const char *method, const std::string &dbusName);
+  void recomputeBestState();
+  void handlePropertiesChanged(sd_bus_message *m);
+  void handleSeeked(sd_bus_message *m);
+  void handleNameOwnerChanged(sd_bus_message *m);
+  void scheduleFollowUpRefresh(uint64_t delayMs = 120);
 
   ProcessRunner &runner_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+  sd_bus *bus_ = nullptr;
+  sd_bus_slot *propMatchSlot_ = nullptr;
+  sd_bus_slot *seekMatchSlot_ = nullptr;
+  sd_bus_slot *ownerMatchSlot_ = nullptr;
+  std::unordered_map<std::string, std::string> ownerToName_;
   bool inFlight_ = false;
+  bool refreshPending_ = false;
   MprisState state_{};
   std::vector<MprisState> players_;
   bool filterDuplicates_ = true;
   bool fastPoll_ = false;
   uint64_t nextPollMs_ = 0;
+  uint64_t followUpRefreshMs_ = 0;
 };
 
 } // namespace lbar
