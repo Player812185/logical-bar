@@ -7,6 +7,7 @@
 #include "ui/TextFieldController.hpp"
 
 #include <cairo/cairo.h>
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -104,6 +105,62 @@ struct TileLayoutAnim {
   bool initialized = false;
 };
 
+struct CachedCairoSurface {
+  cairo_surface_t *surface = nullptr;
+  int pixW = 0;
+  int pixH = 0;
+  double scaleX = 1.0;
+  double scaleY = 1.0;
+  double logicalW = 0.0;
+  double logicalH = 0.0;
+  bool valid = false;
+
+  CachedCairoSurface() = default;
+  ~CachedCairoSurface() { reset(); }
+  CachedCairoSurface(const CachedCairoSurface &) = delete;
+  CachedCairoSurface &operator=(const CachedCairoSurface &) = delete;
+  CachedCairoSurface(CachedCairoSurface &&o) noexcept
+      : surface(o.surface), pixW(o.pixW), pixH(o.pixH), scaleX(o.scaleX),
+        scaleY(o.scaleY), logicalW(o.logicalW), logicalH(o.logicalH),
+        valid(o.valid) {
+    o.surface = nullptr;
+    o.pixW = o.pixH = 0;
+    o.logicalW = o.logicalH = 0.0;
+    o.valid = false;
+  }
+  CachedCairoSurface &operator=(CachedCairoSurface &&o) noexcept {
+    if (this != &o) {
+      reset();
+      surface = o.surface;
+      pixW = o.pixW;
+      pixH = o.pixH;
+      scaleX = o.scaleX;
+      scaleY = o.scaleY;
+      logicalW = o.logicalW;
+      logicalH = o.logicalH;
+      valid = o.valid;
+      o.surface = nullptr;
+      o.pixW = o.pixH = 0;
+      o.logicalW = o.logicalH = 0.0;
+      o.valid = false;
+    }
+    return *this;
+  }
+
+  void invalidate() { valid = false; }
+  void reset() {
+    if (surface) {
+      cairo_surface_destroy(surface);
+      surface = nullptr;
+    }
+    pixW = 0;
+    pixH = 0;
+    logicalW = 0.0;
+    logicalH = 0.0;
+    valid = false;
+  }
+};
+
 struct SidebarRightViewState {
   bool editMode = false;
   int bottomTab = 0; // 0=Calendar, 1=To Do, 2=Timer
@@ -161,6 +218,23 @@ struct SidebarRightViewState {
   double dlgPushGroupMs = 0.0;
   double dlgContentMs = 0.0;
   double dlgPopPaintMs = 0.0;
+
+  // Cached surfaces for smooth dialog open/close animations
+  bool dialogAnimRunning = false;
+  CachedCairoSurface backdropCache;
+  uint64_t backdropCacheKey = 0;
+  std::vector<SrHitZone> backdropHits;
+  CachedCairoSurface dialogContentCache;
+  uint64_t dialogContentCacheKey = 0;
+  std::vector<SrHitZone> dialogContentHits;
+  void releaseRenderCaches() {
+    backdropCache.reset();
+    backdropCacheKey = 0;
+    backdropHits.clear();
+    dialogContentCache.reset();
+    dialogContentCacheKey = 0;
+    dialogContentHits.clear();
+  }
 
   // Tile -> Dialog container transform origin state
   Rect dialogOriginRect{};

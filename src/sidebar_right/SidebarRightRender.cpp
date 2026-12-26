@@ -2169,12 +2169,271 @@ std::string makeBulletMask(size_t n) {
   return out;
 }
 
+inline uint64_t hashCombine(uint64_t h, uint64_t v) {
+  h ^= v;
+  h *= 1099511628211ULL;
+  return h;
+}
+
+inline uint64_t hashStr(uint64_t h, const std::string &s) {
+  h = hashCombine(h, s.size());
+  for (unsigned char c : s)
+    h = hashCombine(h, c);
+  return h;
+}
+
+inline uint64_t hashDouble(uint64_t h, double v) {
+  int64_t q = static_cast<int64_t>(std::llround(v * 100.0));
+  return hashCombine(h, static_cast<uint64_t>(q));
+}
+
+inline uint64_t hashColor(uint64_t h, const Color &c) {
+  uint64_t r = static_cast<uint64_t>(std::llround(c.r * 255.0)) & 0xFF;
+  uint64_t g = static_cast<uint64_t>(std::llround(c.g * 255.0)) & 0xFF;
+  uint64_t b = static_cast<uint64_t>(std::llround(c.b * 255.0)) & 0xFF;
+  uint64_t a = static_cast<uint64_t>(std::llround(c.a * 255.0)) & 0xFF;
+  return hashCombine(h, (r << 24) | (g << 16) | (b << 8) | a);
+}
+
+void getEffectiveScale(cairo_t *cr, double &sx, double &sy) {
+  double dsx = 1.0, dsy = 1.0;
+  if (cairo_surface_t *target = cairo_get_target(cr))
+    cairo_surface_get_device_scale(target, &dsx, &dsy);
+  cairo_matrix_t ctm;
+  cairo_get_matrix(cr, &ctm);
+  sx = std::max(0.5, dsx * std::hypot(ctm.xx, ctm.yx));
+  sy = std::max(0.5, dsy * std::hypot(ctm.xy, ctm.yy));
+}
+
+bool ensureCachedSurface(CachedCairoSurface &cache, double logicalW,
+                         double logicalH, double sx, double sy) {
+  int pw = std::max(1, static_cast<int>(std::ceil(logicalW * sx)));
+  int ph = std::max(1, static_cast<int>(std::ceil(logicalH * sy)));
+  if (cache.surface && cache.pixW == pw && cache.pixH == ph &&
+      std::abs(cache.scaleX - sx) < 1e-4 &&
+      std::abs(cache.scaleY - sy) < 1e-4) {
+    cache.logicalW = logicalW;
+    cache.logicalH = logicalH;
+    return true;
+  }
+  cache.reset();
+  cache.surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
+  if (cairo_surface_status(cache.surface) != CAIRO_STATUS_SUCCESS) {
+    cache.reset();
+    return false;
+  }
+  cairo_surface_set_device_scale(cache.surface, sx, sy);
+  cache.pixW = pw;
+  cache.pixH = ph;
+  cache.scaleX = sx;
+  cache.scaleY = sy;
+  cache.logicalW = logicalW;
+  cache.logicalH = logicalH;
+  return true;
+}
+
+uint64_t computeBackdropKey(const BarServices &svc, int winW, int winH,
+                            double effSx, double effSy,
+                            const SidebarRightViewState &vs) {
+  const auto &cfg = svc.cfg.config();
+  const auto &ap = svc.cfg.appearance();
+  uint64_t h = 14695981039346656037ULL;
+  h = hashCombine(h, static_cast<uint64_t>(winW));
+  h = hashCombine(h, static_cast<uint64_t>(winH));
+  h = hashDouble(h, effSx);
+  h = hashDouble(h, effSy);
+  h = hashCombine(h, cfg.bottom ? 1 : 0);
+  h = hashCombine(h, static_cast<uint64_t>(cfg.cornerStyle));
+  h = hashStr(h, cfg.quickTogglesStyle);
+  h = hashCombine(h, cfg.nightLightAutomatic ? 1 : 0);
+  h = hashCombine(h, static_cast<uint64_t>(cfg.nightLightColorTemp));
+  h = hashColor(h, ap.colors.colLayer0);
+  h = hashColor(h, ap.colors.colLayer1);
+  h = hashColor(h, ap.colors.colLayer2);
+  h = hashColor(h, ap.colors.colPrimary);
+  h = hashColor(h, ap.m3.m3surfaceContainerHigh);
+  h = hashDouble(h, vs.slideOffsetX);
+  h = hashCombine(h, vs.editMode ? 1 : 0);
+  h = hashDouble(h, vs.editModeFrac);
+  h = hashCombine(h, static_cast<uint64_t>(vs.bottomTab));
+  h = hashCombine(h, vs.bottomCollapsed ? 1 : 0);
+  h = hashCombine(h, vs.bottomExpanded ? 1 : 0);
+  h = hashDouble(h, vs.bottomHeightPx);
+  h = hashDouble(h, vs.centerOpacity);
+  h = hashCombine(h, static_cast<uint64_t>(vs.calendarMonthShift));
+  h = hashCombine(h, static_cast<uint64_t>(vs.todoTab));
+  h = hashCombine(h, static_cast<uint64_t>(vs.timerTab));
+  h = hashDouble(h, vs.notifScrollY);
+  h = hashDouble(h, vs.todoScrollY);
+  h = hashDouble(h, vs.lapScrollY);
+  h = hashCombine(h, svc.notifications.silent() ? 1 : 0);
+  const auto &notifs = svc.notifications.list();
+  h = hashCombine(h, notifs.size());
+  for (const auto &n : notifs) {
+    h = hashCombine(h, static_cast<uint64_t>(n.id));
+    h = hashStr(h, n.appName);
+    h = hashStr(h, n.summary);
+    h = hashStr(h, n.body);
+  }
+  const auto &au = svc.audio.state();
+  h = hashDouble(h, au.sinkVolume);
+  h = hashCombine(h, au.sinkMuted ? 1 : 0);
+  h = hashDouble(h, au.sourceVolume);
+  h = hashCombine(h, au.sourceMuted ? 1 : 0);
+  const auto &br = svc.brightness.state();
+  h = hashDouble(h, br.brightness);
+  h = hashDouble(h, br.gamma);
+  const auto &net = svc.network.state();
+  h = hashCombine(h, net.wifiEnabled ? 1 : 0);
+  h = hashCombine(h, net.wifi ? 1 : 0);
+  h = hashStr(h, net.networkName);
+  h = hashCombine(h, static_cast<uint64_t>(net.networkStrength));
+  h = hashCombine(h, net.ethernet ? 1 : 0);
+  const auto &bt = svc.bluetooth.state();
+  h = hashCombine(h, bt.enabled ? 1 : 0);
+  h = hashCombine(h, bt.connected ? 1 : 0);
+  h = hashStr(h, bt.firstActiveDeviceName);
+  const auto &bat = svc.battery.state();
+  h = hashDouble(h, bat.percentage);
+  h = hashCombine(h, bat.isCharging ? 1 : 0);
+  const auto &todos = svc.todo.items();
+  h = hashCombine(h, todos.size());
+  for (const auto &t : todos) {
+    h = hashCombine(h, t.done ? 1 : 0);
+    h = hashStr(h, t.content);
+  }
+  const auto &tm = svc.timers.state();
+  h = hashCombine(h, tm.pomodoroRunning ? 1 : 0);
+  h = hashCombine(h, static_cast<uint64_t>(tm.pomodoroSecondsLeft));
+  h = hashCombine(h, tm.stopwatchRunning ? 1 : 0);
+  h = hashCombine(h, static_cast<uint64_t>(tm.stopwatchTime / 10));
+  return h;
+}
+
+uint64_t computeDialogContentKey(const BarServices &svc, const Rect &dlg,
+                                 RightDialogKind kind, double effSx,
+                                 double effSy, const SidebarRightViewState &vs,
+                                 uint64_t nowMs) {
+  const auto &ap = svc.cfg.appearance();
+  uint64_t h = 14695981039346656037ULL;
+  h = hashCombine(h, static_cast<uint64_t>(kind));
+  h = hashDouble(h, dlg.w);
+  h = hashDouble(h, dlg.h);
+  h = hashDouble(h, effSx);
+  h = hashDouble(h, effSy);
+  h = hashColor(h, ap.colors.colPrimary);
+  h = hashColor(h, ap.m3.m3surfaceContainerHigh);
+  h = hashColor(h, ap.m3.m3onSurface);
+  h = hashDouble(h, vs.dialogScrollY);
+  h = hashStr(h, vs.dialogExpandedKey);
+  h = hashCombine(h, vs.wifiPassVisible ? 1 : 0);
+  h = hashCombine(h, vs.wifiPassFocused ? 1 : 0);
+  h = hashCombine(h, vs.wifiForcePasswordEntry ? 1 : 0);
+  h = hashStr(h, vs.wifiPassInput.text());
+  if (kind == RightDialogKind::Wifi && vs.wifiPassFocused) {
+    h = hashCombine(h, (nowMs == 0 || (nowMs / 530) % 2 == 0) ? 1 : 0);
+  }
+  int hid = vs.hoverAnims.hoveredId();
+  int pid = vs.hoverAnims.pressedId();
+  h = hashCombine(h, static_cast<uint64_t>(hid));
+  h = hashCombine(h, static_cast<uint64_t>(pid));
+  if (hid > 0)
+    h = hashDouble(h, vs.hoverAnims.hover(hid));
+  if (pid > 0)
+    h = hashDouble(h, vs.hoverAnims.press(pid));
+  for (const auto &[k, anim] : vs.dialogRowExpandAnim) {
+    if (anim.running() || anim.value() > 0.001) {
+      h = hashStr(h, k);
+      h = hashDouble(h, anim.value());
+    }
+  }
+  switch (kind) {
+  case RightDialogKind::Wifi: {
+    const auto &ns = svc.network.state();
+    h = hashCombine(h, ns.wifiEnabled ? 1 : 0);
+    h = hashCombine(h, ns.wifiScanning ? 1 : 0);
+    h = hashStr(h, ns.connectingSsid);
+    h = hashStr(h, ns.lastErrorSsid);
+    h = hashStr(h, ns.lastErrorMsg);
+    h = hashCombine(h, ns.wifiNetworks.size());
+    for (const auto &net : ns.wifiNetworks) {
+      h = hashStr(h, net.ssid);
+      h = hashCombine(h, static_cast<uint64_t>(net.strength));
+      h = hashCombine(h, net.active ? 1 : 0);
+      h = hashStr(h, net.security);
+      h = hashCombine(h, net.saved ? 1 : 0);
+    }
+    break;
+  }
+  case RightDialogKind::Bluetooth: {
+    const auto &bs = svc.bluetooth.state();
+    h = hashCombine(h, bs.enabled ? 1 : 0);
+    h = hashCombine(h, bs.discovering ? 1 : 0);
+    h = hashStr(h, bs.busyDevicePath);
+    h = hashCombine(h, bs.devices.size());
+    for (const auto &dev : bs.devices) {
+      h = hashStr(h, dev.path);
+      h = hashStr(h, dev.name);
+      h = hashCombine(h, dev.connected ? 1 : 0);
+      h = hashCombine(h, dev.paired ? 1 : 0);
+      h = hashCombine(h, static_cast<uint64_t>(dev.batteryPct));
+    }
+    break;
+  }
+  case RightDialogKind::AudioOutput:
+  case RightDialogKind::AudioInput: {
+    const auto &as = svc.audio.state();
+    h = hashDouble(h, as.sinkVolume);
+    h = hashCombine(h, as.sinkMuted ? 1 : 0);
+    h = hashDouble(h, as.sourceVolume);
+    h = hashCombine(h, as.sourceMuted ? 1 : 0);
+    const auto &devs =
+        (kind == RightDialogKind::AudioOutput) ? as.sinks : as.sources;
+    h = hashCombine(h, devs.size());
+    for (const auto &d : devs) {
+      h = hashCombine(h, static_cast<uint64_t>(d.id));
+      h = hashStr(h, d.name);
+      h = hashDouble(h, d.volume);
+      h = hashCombine(h, d.muted ? 1 : 0);
+      h = hashCombine(h, d.isDefault ? 1 : 0);
+    }
+    const auto &streams = (kind == RightDialogKind::AudioOutput)
+                              ? as.sinkStreams
+                              : as.sourceStreams;
+    h = hashCombine(h, streams.size());
+    for (const auto &st : streams) {
+      h = hashCombine(h, static_cast<uint64_t>(st.id));
+      h = hashStr(h, st.name);
+      h = hashDouble(h, st.volume);
+      h = hashCombine(h, st.muted ? 1 : 0);
+    }
+    break;
+  }
+  case RightDialogKind::NightLight: {
+    const auto &cfg = svc.cfg.config();
+    const auto &br = svc.brightness.state();
+    h = hashCombine(h, cfg.nightLightAutomatic ? 1 : 0);
+    h = hashCombine(h, static_cast<uint64_t>(cfg.nightLightColorTemp));
+    h = hashDouble(h, br.brightness);
+    h = hashDouble(h, br.gamma);
+    break;
+  }
+  case RightDialogKind::KdeConnect: {
+    h = hashCombine(h, vs.kdeControlPc ? 1 : 0);
+    break;
+  }
+  default:
+    break;
+  }
+  return h;
+}
+
 void drawIndeterminateProgressBar(cairo_t *cr, const AppearancePalette &ap,
                                   double x, double y, double w, bool active,
-                                  uint64_t nowMs) {
+                                  uint64_t nowMs, double alpha = 1.0) {
   double h = 4.0;
   lui::drawRoundedRect(cr, x, y, w, h, h * 0.5,
-                       ap.m3.m3outlineVariant.withAlpha(0.55));
+                       ap.m3.m3outlineVariant.withAlpha(0.55 * alpha));
   if (!active)
     return;
   cairo_save(cr);
@@ -2188,141 +2447,17 @@ void drawIndeterminateProgressBar(cairo_t *cr, const AppearancePalette &ap,
   double s2 = std::fmod(phase + 0.55, 1.0) * 1.25 - 0.25;
   double l2 = 0.18;
   lui::drawRoundedRect(cr, x + s1 * w, y, l1 * w, h, h * 0.5,
-                       ap.colors.colPrimary);
+                       ap.colors.colPrimary.withAlpha(alpha));
   lui::drawRoundedRect(cr, x + s2 * w, y, l2 * w, h, h * 0.5,
-                       ap.colors.colPrimary);
+                       ap.colors.colPrimary.withAlpha(alpha));
   cairo_restore(cr);
 }
 
-void drawActiveDialog(cairo_t *cr, const BarServices &svc, const Rect &card,
-                      SidebarRightViewState &vs, uint64_t nowMs) {
+void drawActiveDialogContent(cairo_t *cr, const BarServices &svc,
+                             const Rect &dlg, RightDialogKind kind,
+                             SidebarRightViewState &vs, uint64_t nowMs,
+                             bool skipIndeterminate) {
   const auto &ap = svc.cfg.appearance();
-  RightDialogKind kind = (vs.activeDialog != RightDialogKind::None)
-                             ? vs.activeDialog
-                             : vs.renderedDialog;
-  double dfRaw = vs.useLiveAnims
-                     ? vs.dialogFrac
-                     : (vs.activeDialog != RightDialogKind::None ? 1.0
-                                                                 : vs.dialogFrac);
-  double df = std::clamp(dfRaw, 0.0, 1.0);
-  double dfSpatial = std::clamp(dfRaw, -0.04, 1.10);
-  if (kind == RightDialogKind::None || df <= 0.01)
-    return;
-
-  size_t hitsBeforeDialog = vs.hits.size();
-
-  // Animated scrim
-  lui::drawRoundedRect(cr, card.x, card.y, card.w, card.h, 19.0,
-                       ap.colors.colScrim.withAlpha(ap.colors.colScrim.a * df));
-  if (vs.activeDialog != RightDialogKind::None)
-    pushHit(vs, SrHitKind::DialogScrim, card);
-
-  double dw = card.w - 32.0;
-  double dh = (kind == RightDialogKind::NightLight) ? 620.0
-              : (kind == RightDialogKind::KdeConnect) ? 480.0
-                                                      : 560.0;
-  dh = std::min(dh, card.h - 40.0);
-  Rect dlg{card.x + 16.0, card.y + (card.h - dh) * 0.5, dw, dh};
-
-  // Android Material 3 Container Transform (Tile -> Dialog) when origin rect is known
-  bool useMorph = (vs.dialogOriginRect.w > 1.0 && vs.dialogOriginRect.h > 1.0);
-  double t = df;
-  double tSpatial = dfSpatial;
-  double contentAlpha = useMorph ? std::clamp((t - 0.34) / 0.66, 0.0, 1.0) : t;
-  double ghostAlpha = useMorph ? std::clamp(1.0 - t / 0.30, 0.0, 1.0) : 0.0;
-  bool originWasBright =
-      useMorph && (parseHexLuminance(vs.dialogOriginColor) > 0.25);
-
-  Rect curRect = dlg;
-  double curR = ap.rounding.large;
-  Color curBg = ap.m3.m3surfaceContainerHigh;
-  if (useMorph) {
-    const auto &o = vs.dialogOriginRect;
-    curRect = {o.x + (dlg.x - o.x) * tSpatial, o.y + (dlg.y - o.y) * tSpatial,
-               std::max(10.0, o.w + (dlg.w - o.w) * tSpatial),
-               std::max(10.0, o.h + (dlg.h - o.h) * tSpatial)};
-    curR = std::max(8.0, vs.dialogOriginRadius +
-                             (ap.rounding.large - vs.dialogOriginRadius) *
-                                 tSpatial);
-    // Avoid flooding the expanding dialog with bright colPrimary on toggled 1x tiles
-    Color morphStartBg =
-        originWasBright ? ap.colors.colLayer2 : vs.dialogOriginColor;
-    curBg = Color::mix(ap.m3.m3surfaceContainerHigh, morphStartBg,
-                       std::clamp(t * 2.4, 0.0, 1.0));
-  }
-  curBg.a = 1.0;
-
-  cairo_save(cr);
-  if (!useMorph) {
-    double sc = 0.94 + 0.06 * tSpatial;
-    cairo_translate(cr, dlg.x + dlg.w * 0.5, dlg.y + dlg.h * 0.5);
-    cairo_scale(cr, sc, sc);
-    cairo_translate(cr, -(dlg.x + dlg.w * 0.5), -(dlg.y + dlg.h * 0.5));
-  }
-
-  double tShadow0 = steadyNowMsF();
-  lui::drawSoftShadow(cr, curRect.x, curRect.y, curRect.w, curRect.h, curR,
-                      ap.colors.colShadow.withAlpha(ap.colors.colShadow.a * t),
-                      14.0, 4.0);
-  vs.dlgShadowMs = steadyNowMsF() - tShadow0;
-  lui::roundedRectPath(cr, curRect.x, curRect.y, curRect.w, curRect.h, curR);
-  lui::setColor(cr, curBg);
-  cairo_fill_preserve(cr);
-  cairo_clip(cr);
-
-  // Fade out originating tile icon/title ghost over t in [0..0.30]
-  if (ghostAlpha > 0.01 && !vs.dialogOriginIcon.empty()) {
-    double gcx = curRect.x + curRect.w * 0.5;
-    double gcy = curRect.y + curRect.h * 0.5;
-    if (curRect.w > 100.0 && !vs.dialogOriginTitle.empty()) {
-      if (originWasBright) {
-        lui::drawRoundedRect(
-            cr, curRect.x + 10.0, gcy - 18.0, 36.0, 36.0, 18.0,
-            vs.dialogOriginColor.withAlpha(ghostAlpha));
-      }
-      Color icoCol =
-          originWasBright ? ap.colors.colOnPrimary : ap.colors.colOnLayer2;
-      ui::drawSymbol(cr, vs.dialogOriginIcon, 22.0,
-                     icoCol.withAlpha(ghostAlpha), curRect.x + 28.0, gcy, 1.0);
-      ui::UiTextOptions go;
-      go.family = ap.fontFamily.main;
-      go.sizePx = ap.fontSize.smallie;
-      go.weight = 600;
-      go.alpha = ghostAlpha;
-      ui::drawUiText(cr, vs.dialogOriginTitle, ap.colors.colOnLayer2,
-                     Rect{curRect.x + 56.0, curRect.y,
-                          std::max(10.0, curRect.w - 68.0), curRect.h},
-                     go);
-    } else {
-      if (originWasBright) {
-        lui::drawRoundedRect(
-            cr, gcx - 18.0, gcy - 18.0, 36.0, 36.0, 18.0,
-            vs.dialogOriginColor.withAlpha(ghostAlpha));
-      }
-      Color icoCol =
-          originWasBright ? ap.colors.colOnPrimary : ap.colors.colOnLayer2;
-      ui::drawSymbol(cr, vs.dialogOriginIcon, 24.0,
-                     icoCol.withAlpha(ghostAlpha), gcx, gcy, 1.0);
-    }
-  }
-
-  // Transform & fade dialog body scaled to fit cleanly inside curRect
-  cairo_save(cr);
-  if (useMorph) {
-    double fitSc = std::min(curRect.w / std::max(1.0, dlg.w),
-                            curRect.h / std::max(1.0, dlg.h));
-    double sc = std::clamp(fitSc, 0.45, 1.0);
-    cairo_translate(cr, curRect.x + curRect.w * 0.5,
-                    curRect.y + curRect.h * 0.5);
-    cairo_scale(cr, sc, sc);
-    cairo_translate(cr, -(dlg.x + dlg.w * 0.5), -(dlg.y + dlg.h * 0.5));
-  }
-  double tPush0 = steadyNowMsF();
-  if (contentAlpha < 0.999)
-    cairo_push_group(cr);
-  double tContent0 = steadyNowMsF();
-  vs.dlgPushGroupMs = tContent0 - tPush0;
-
   bool isNetOrBt =
       (kind == RightDialogKind::Wifi || kind == RightDialogKind::Bluetooth);
   double pad = 20.0;
@@ -2398,9 +2533,11 @@ void drawActiveDialog(cairo_t *cr, const BarServices &svc, const Rect &card,
                    Rect{dlg.x + 24.0, dlg.y + 49.0, dlg.w - 48.0, 18.0},
                    subOpts);
 
-    double barW = dlg.w * 0.56;
-    drawIndeterminateProgressBar(cr, ap, dlg.x + (dlg.w - barW) * 0.5,
-                                 dlg.y + 76.0, barW, busyOrScan, nowMs);
+    if (!skipIndeterminate) {
+      double barW = dlg.w * 0.56;
+      drawIndeterminateProgressBar(cr, ap, dlg.x + (dlg.w - barW) * 0.5,
+                                   dlg.y + 76.0, barW, busyOrScan, nowMs);
+    }
 
     body = {dlg.x + 14.0, dlg.y + 94.0, dlg.w - 28.0, dlg.h - 166.0};
     footer = {dlg.x + 18.0, dlg.y + dlg.h - 54.0, dlg.w - 36.0, 38.0};
@@ -3267,14 +3404,201 @@ void drawActiveDialog(cairo_t *cr, const BarServices &svc, const Rect &card,
     ui::drawUiText(cr, "Done", ap.colors.colOnSecondaryContainer, doneR, fopts);
     pushHit(vs, SrHitKind::DialogClose, doneR, -1, "", kAnimDialogClose);
   }
+}
 
-  double tPop0 = steadyNowMsF();
-  vs.dlgContentMs = tPop0 - tContent0;
-  if (contentAlpha < 0.999) {
-    cairo_pop_group_to_source(cr);
-    cairo_paint_with_alpha(cr, contentAlpha);
+void drawActiveDialog(cairo_t *cr, const BarServices &svc, const Rect &card,
+                      SidebarRightViewState &vs, uint64_t nowMs, double effSx,
+                      double effSy) {
+  const auto &ap = svc.cfg.appearance();
+  RightDialogKind kind = (vs.activeDialog != RightDialogKind::None)
+                             ? vs.activeDialog
+                             : vs.renderedDialog;
+  double dfRaw = vs.useLiveAnims
+                     ? vs.dialogFrac
+                     : (vs.activeDialog != RightDialogKind::None ? 1.0
+                                                                 : vs.dialogFrac);
+  double df = std::clamp(dfRaw, 0.0, 1.0);
+  double dfSpatial = std::clamp(dfRaw, -0.04, 1.10);
+  if (kind == RightDialogKind::None || df <= 0.01)
+    return;
+
+  size_t hitsBeforeDialog = vs.hits.size();
+
+  // Animated scrim
+  lui::drawRoundedRect(cr, card.x, card.y, card.w, card.h, 19.0,
+                       ap.colors.colScrim.withAlpha(ap.colors.colScrim.a * df));
+  if (vs.activeDialog != RightDialogKind::None)
+    pushHit(vs, SrHitKind::DialogScrim, card);
+
+  double dw = card.w - 32.0;
+  double dh = (kind == RightDialogKind::NightLight) ? 620.0
+              : (kind == RightDialogKind::KdeConnect) ? 480.0
+                                                      : 560.0;
+  dh = std::min(dh, card.h - 40.0);
+  Rect dlg{card.x + 16.0, card.y + (card.h - dh) * 0.5, dw, dh};
+
+  // Android Material 3 Container Transform (Tile -> Dialog) when origin rect is known
+  bool useMorph = (vs.dialogOriginRect.w > 1.0 && vs.dialogOriginRect.h > 1.0);
+  double t = df;
+  double tSpatial = dfSpatial;
+  double contentAlpha = useMorph ? std::clamp((t - 0.34) / 0.66, 0.0, 1.0) : t;
+  double ghostAlpha = useMorph ? std::clamp(1.0 - t / 0.30, 0.0, 1.0) : 0.0;
+  bool originWasBright =
+      useMorph && (parseHexLuminance(vs.dialogOriginColor) > 0.25);
+
+  Rect curRect = dlg;
+  double curR = ap.rounding.large;
+  Color curBg = ap.m3.m3surfaceContainerHigh;
+  if (useMorph) {
+    const auto &o = vs.dialogOriginRect;
+    curRect = {o.x + (dlg.x - o.x) * tSpatial, o.y + (dlg.y - o.y) * tSpatial,
+               std::max(10.0, o.w + (dlg.w - o.w) * tSpatial),
+               std::max(10.0, o.h + (dlg.h - o.h) * tSpatial)};
+    curR = std::max(8.0, vs.dialogOriginRadius +
+                             (ap.rounding.large - vs.dialogOriginRadius) *
+                                 tSpatial);
+    // Avoid flooding the expanding dialog with bright colPrimary on toggled 1x tiles
+    Color morphStartBg =
+        originWasBright ? ap.colors.colLayer2 : vs.dialogOriginColor;
+    curBg = Color::mix(ap.m3.m3surfaceContainerHigh, morphStartBg,
+                       std::clamp(t * 2.4, 0.0, 1.0));
   }
-  vs.dlgPopPaintMs = steadyNowMsF() - tPop0;
+  curBg.a = 1.0;
+
+  cairo_save(cr);
+  if (!useMorph) {
+    double sc = 0.94 + 0.06 * tSpatial;
+    cairo_translate(cr, dlg.x + dlg.w * 0.5, dlg.y + dlg.h * 0.5);
+    cairo_scale(cr, sc, sc);
+    cairo_translate(cr, -(dlg.x + dlg.w * 0.5), -(dlg.y + dlg.h * 0.5));
+  }
+
+  double tShadow0 = steadyNowMsF();
+  lui::drawSoftShadow(cr, curRect.x, curRect.y, curRect.w, curRect.h, curR,
+                      ap.colors.colShadow.withAlpha(ap.colors.colShadow.a * t),
+                      14.0, 4.0);
+  vs.dlgShadowMs = steadyNowMsF() - tShadow0;
+  lui::roundedRectPath(cr, curRect.x, curRect.y, curRect.w, curRect.h, curR);
+  lui::setColor(cr, curBg);
+  cairo_fill_preserve(cr);
+  cairo_clip(cr);
+
+  // Fade out originating tile icon/title ghost over t in [0..0.30]
+  if (ghostAlpha > 0.01 && !vs.dialogOriginIcon.empty()) {
+    double gcx = curRect.x + curRect.w * 0.5;
+    double gcy = curRect.y + curRect.h * 0.5;
+    if (curRect.w > 100.0 && !vs.dialogOriginTitle.empty()) {
+      if (originWasBright) {
+        lui::drawRoundedRect(
+            cr, curRect.x + 10.0, gcy - 18.0, 36.0, 36.0, 18.0,
+            vs.dialogOriginColor.withAlpha(ghostAlpha));
+      }
+      Color icoCol =
+          originWasBright ? ap.colors.colOnPrimary : ap.colors.colOnLayer2;
+      ui::drawSymbol(cr, vs.dialogOriginIcon, 22.0,
+                     icoCol.withAlpha(ghostAlpha), curRect.x + 28.0, gcy, 1.0);
+      ui::UiTextOptions go;
+      go.family = ap.fontFamily.main;
+      go.sizePx = ap.fontSize.smallie;
+      go.weight = 600;
+      go.alpha = ghostAlpha;
+      ui::drawUiText(cr, vs.dialogOriginTitle, ap.colors.colOnLayer2,
+                     Rect{curRect.x + 56.0, curRect.y,
+                          std::max(10.0, curRect.w - 68.0), curRect.h},
+                     go);
+    } else {
+      if (originWasBright) {
+        lui::drawRoundedRect(
+            cr, gcx - 18.0, gcy - 18.0, 36.0, 36.0, 18.0,
+            vs.dialogOriginColor.withAlpha(ghostAlpha));
+      }
+      Color icoCol =
+          originWasBright ? ap.colors.colOnPrimary : ap.colors.colOnLayer2;
+      ui::drawSymbol(cr, vs.dialogOriginIcon, 24.0,
+                     icoCol.withAlpha(ghostAlpha), gcx, gcy, 1.0);
+    }
+  }
+
+  // Transform & fade dialog body scaled to fit cleanly inside curRect
+  cairo_save(cr);
+  if (useMorph) {
+    double fitSc = std::min(curRect.w / std::max(1.0, dlg.w),
+                            curRect.h / std::max(1.0, dlg.h));
+    double sc = std::clamp(fitSc, 0.45, 1.0);
+    cairo_translate(cr, curRect.x + curRect.w * 0.5,
+                    curRect.y + curRect.h * 0.5);
+    cairo_scale(cr, sc, sc);
+    cairo_translate(cr, -(dlg.x + dlg.w * 0.5), -(dlg.y + dlg.h * 0.5));
+  }
+
+  bool useContentCache =
+      vs.useLiveAnims && (vs.dialogAnimRunning || contentAlpha < 0.999);
+  if (useContentCache) {
+    double tPush0 = steadyNowMsF();
+    vs.dlgPushGroupMs = 0.0;
+    if (contentAlpha > 0.001 &&
+        ensureCachedSurface(vs.dialogContentCache, dlg.w, dlg.h, effSx,
+                            effSy)) {
+      uint64_t key =
+          computeDialogContentKey(svc, dlg, kind, effSx, effSy, vs, nowMs);
+      if (!vs.dialogContentCache.valid || vs.dialogContentCacheKey != key) {
+        size_t hitsStart = vs.hits.size();
+        cairo_t *dcr = cairo_create(vs.dialogContentCache.surface);
+        cairo_set_operator(dcr, CAIRO_OPERATOR_CLEAR);
+        cairo_paint(dcr);
+        cairo_set_operator(dcr, CAIRO_OPERATOR_OVER);
+        cairo_translate(dcr, -dlg.x, -dlg.y);
+        drawActiveDialogContent(dcr, svc, dlg, kind, vs, nowMs, true);
+        cairo_destroy(dcr);
+        cairo_surface_flush(vs.dialogContentCache.surface);
+        vs.dialogContentHits.assign(vs.hits.begin() +
+                                        static_cast<ptrdiff_t>(hitsStart),
+                                    vs.hits.end());
+        vs.dialogContentCacheKey = key;
+        vs.dialogContentCache.valid = true;
+      } else {
+        vs.hits.insert(vs.hits.end(), vs.dialogContentHits.begin(),
+                       vs.dialogContentHits.end());
+      }
+      double tPop0 = steadyNowMsF();
+      vs.dlgContentMs = tPop0 - tPush0;
+      cairo_set_source_surface(cr, vs.dialogContentCache.surface, dlg.x, dlg.y);
+      cairo_paint_with_alpha(cr, contentAlpha);
+      if (kind == RightDialogKind::Wifi || kind == RightDialogKind::Bluetooth) {
+        bool isWifi = (kind == RightDialogKind::Wifi);
+        bool radioOn = isWifi ? svc.network.state().wifiEnabled
+                              : svc.bluetooth.state().enabled;
+        bool busyOrScan =
+            isWifi ? (radioOn && (svc.network.state().wifiScanning ||
+                                  !svc.network.state().connectingSsid.empty()))
+                   : (radioOn &&
+                      (svc.bluetooth.state().discovering ||
+                       !svc.bluetooth.state().busyDevicePath.empty()));
+        double barW = dlg.w * 0.56;
+        drawIndeterminateProgressBar(cr, ap, dlg.x + (dlg.w - barW) * 0.5,
+                                     dlg.y + 76.0, barW, busyOrScan, nowMs,
+                                     contentAlpha);
+      }
+      vs.dlgPopPaintMs = steadyNowMsF() - tPop0;
+    } else {
+      vs.dlgContentMs = 0.0;
+      vs.dlgPopPaintMs = 0.0;
+    }
+  } else {
+    double tPush0 = steadyNowMsF();
+    if (contentAlpha < 0.999)
+      cairo_push_group(cr);
+    double tContent0 = steadyNowMsF();
+    vs.dlgPushGroupMs = tContent0 - tPush0;
+    drawActiveDialogContent(cr, svc, dlg, kind, vs, nowMs, false);
+    double tPop0 = steadyNowMsF();
+    vs.dlgContentMs = tPop0 - tContent0;
+    if (contentAlpha < 0.999) {
+      cairo_pop_group_to_source(cr);
+      cairo_paint_with_alpha(cr, contentAlpha);
+    }
+    vs.dlgPopPaintMs = steadyNowMsF() - tPop0;
+  }
   cairo_restore(cr); // content transform/alpha
   cairo_restore(cr); // clip
   lui::drawRoundedRect(cr, curRect.x, curRect.y, curRect.w, curRect.h, curR,
@@ -3298,68 +3622,105 @@ void renderSidebarRight(cairo_t *cr, const BarServices &svc, int winW, int winH,
   vs.dlgContentMs = 0.0;
   vs.dlgPopPaintMs = 0.0;
 
+  double effSx = 1.0, effSy = 1.0;
+  getEffectiveScale(cr, effSx, effSy);
+
+  bool dialogVisible =
+      (vs.activeDialog != RightDialogKind::None || vs.dialogFrac > 0.01);
+  if (!dialogVisible &&
+      (vs.backdropCache.surface || vs.dialogContentCache.surface)) {
+    vs.releaseRenderCaches();
+  }
+
   Rect card{kCardInsetLeft + vs.slideOffsetX, kCardInsetEdge,
             std::max(100.0, static_cast<double>(winW) - kCardInsetLeft -
                                 kCardInsetEdge),
             std::max(200.0, static_cast<double>(winH) - kCardInsetEdge * 2.0)};
 
-  lui::drawSoftShadow(cr, card.x, card.y, card.w, card.h, 19.0,
-                      ap.colors.colShadow, 10.0, 2.0);
-  lui::drawRoundedRect(cr, card.x, card.y, card.w, card.h, 19.0,
-                       ap.colors.colLayer0, ap.colors.colLayer0Border, 1.0);
-  pushHit(vs, SrHitKind::Card, card);
+  auto drawBackdrop = [&](cairo_t *bcr) {
+    lui::drawSoftShadow(bcr, card.x, card.y, card.w, card.h, 19.0,
+                        ap.colors.colShadow, 10.0, 2.0);
+    lui::drawRoundedRect(bcr, card.x, card.y, card.w, card.h, 19.0,
+                         ap.colors.colLayer0, ap.colors.colLayer0Border, 1.0);
+    pushHit(vs, SrHitKind::Card, card);
 
-  double ix = card.x + kSidebarPad;
-  double iy = card.y + kSidebarPad + 5.0;
-  double iw = card.w - kSidebarPad * 2.0;
+    double ix = card.x + kSidebarPad;
+    double iy = card.y + kSidebarPad + 5.0;
+    double iw = card.w - kSidebarPad * 2.0;
 
-  // 1. SystemButtonRow (40px tall)
-  double sysH = 40.0;
-  drawSystemButtonRow(cr, svc, Rect{ix, iy, iw, sysH}, vs);
-  iy += sysH + kSidebarPad;
+    // 1. SystemButtonRow (40px tall)
+    double sysH = 40.0;
+    drawSystemButtonRow(bcr, svc, Rect{ix, iy, iw, sysH}, vs);
+    iy += sysH + kSidebarPad;
 
-  // 2. QuickSliders (optional)
-  double slidersH = drawQuickSliders(cr, svc, ix, iy, iw, vs);
-  if (slidersH > 0.0)
-    iy += slidersH + kSidebarPad;
+    // 2. QuickSliders (optional)
+    double slidersH = drawQuickSliders(bcr, svc, ix, iy, iw, vs);
+    if (slidersH > 0.0)
+      iy += slidersH + kSidebarPad;
 
-  // 3. QuickPanel (Android or Classic)
-  double panelH = (cfg.quickTogglesStyle == "classic")
-                      ? drawClassicQuickPanel(cr, svc, ix, iy, iw, vs)
-                      : drawAndroidQuickPanel(cr, svc, ix, iy, iw, vs);
-  iy += panelH + kSidebarPad;
+    // 3. QuickPanel (Android or Classic)
+    double panelH = (cfg.quickTogglesStyle == "classic")
+                        ? drawClassicQuickPanel(bcr, svc, ix, iy, iw, vs)
+                        : drawAndroidQuickPanel(bcr, svc, ix, iy, iw, vs);
+    iy += panelH + kSidebarPad;
 
-  // 4. Widgets container (CenterWidgetGroup + BottomWidgetGroup)
-  double widgetsH = std::max(60.0, card.y + card.h - kSidebarPad - iy);
-  vs.widgetsAreaRect = {ix, iy, iw, widgetsH};
+    // 4. Widgets container (CenterWidgetGroup + BottomWidgetGroup)
+    double widgetsH = std::max(60.0, card.y + card.h - kSidebarPad - iy);
+    vs.widgetsAreaRect = {ix, iy, iw, widgetsH};
 
-  double targetBottomH = vs.bottomCollapsed
-                             ? 54.0
-                             : (vs.bottomExpanded ? std::max(350.0, widgetsH)
-                                                  : std::min(350.0, widgetsH));
-  targetBottomH = std::min(targetBottomH, widgetsH);
-  double bottomH = (vs.bottomHeightPx >= 0.0)
-                       ? std::clamp(vs.bottomHeightPx, 54.0, widgetsH)
-                       : targetBottomH;
-  Rect bottomR{ix, card.y + card.h - kSidebarPad - bottomH, iw, bottomH};
+    double targetBottomH = vs.bottomCollapsed
+                               ? 54.0
+                               : (vs.bottomExpanded ? std::max(350.0, widgetsH)
+                                                    : std::min(350.0, widgetsH));
+    targetBottomH = std::min(targetBottomH, widgetsH);
+    double bottomH = (vs.bottomHeightPx >= 0.0)
+                         ? std::clamp(vs.bottomHeightPx, 54.0, widgetsH)
+                         : targetBottomH;
+    Rect bottomR{ix, card.y + card.h - kSidebarPad - bottomH, iw, bottomH};
 
-  double centerH = std::max(0.0, bottomR.y - kSidebarPad - iy);
-  double centerOp = vs.bottomExpanded && !vs.bottomCollapsed
-                        ? std::clamp(vs.centerOpacity, 0.0, 1.0)
-                        : std::clamp(vs.centerOpacity, 0.0, 1.0);
-  if (vs.bottomHeightPx < 0.0)
-    centerOp = (vs.bottomExpanded && !vs.bottomCollapsed) ? 0.0 : 1.0;
+    double centerH = std::max(0.0, bottomR.y - kSidebarPad - iy);
+    double centerOp = vs.bottomExpanded && !vs.bottomCollapsed
+                          ? std::clamp(vs.centerOpacity, 0.0, 1.0)
+                          : std::clamp(vs.centerOpacity, 0.0, 1.0);
+    if (vs.bottomHeightPx < 0.0)
+      centerOp = (vs.bottomExpanded && !vs.bottomCollapsed) ? 0.0 : 1.0;
 
-  if (centerOp > 0.01 && centerH > 55.0) {
-    drawCenterNotifications(cr, svc, Rect{ix, iy, iw, centerH}, vs, centerOp,
-                            nowMs);
+    if (centerOp > 0.01 && centerH > 55.0) {
+      drawCenterNotifications(bcr, svc, Rect{ix, iy, iw, centerH}, vs, centerOp,
+                              nowMs);
+    }
+    drawBottomWidgetGroup(bcr, svc, bottomR, vs);
+  };
+
+  if (dialogVisible && vs.useLiveAnims &&
+      ensureCachedSurface(vs.backdropCache, static_cast<double>(winW),
+                          static_cast<double>(winH), effSx, effSy)) {
+    uint64_t bkey =
+        computeBackdropKey(svc, winW, winH, effSx, effSy, vs);
+    if (!vs.backdropCache.valid || vs.backdropCacheKey != bkey) {
+      cairo_t *bcr = cairo_create(vs.backdropCache.surface);
+      cairo_set_operator(bcr, CAIRO_OPERATOR_CLEAR);
+      cairo_paint(bcr);
+      cairo_set_operator(bcr, CAIRO_OPERATOR_OVER);
+      drawBackdrop(bcr);
+      cairo_destroy(bcr);
+      cairo_surface_flush(vs.backdropCache.surface);
+      vs.backdropHits = vs.hits;
+      vs.backdropCacheKey = bkey;
+      vs.backdropCache.valid = true;
+    } else {
+      vs.hits = vs.backdropHits;
+    }
+    cairo_set_source_surface(cr, vs.backdropCache.surface, 0.0, 0.0);
+    cairo_paint(cr);
+  } else {
+    drawBackdrop(cr);
   }
-  drawBottomWidgetGroup(cr, svc, bottomR, vs);
 
   // 5. Modal dialog overlay
   vs.dlgBackdropMs = steadyNowMsF() - tBackdrop0;
-  if (vs.activeDialog != RightDialogKind::None || vs.dialogFrac > 0.01) {
-    drawActiveDialog(cr, svc, card, vs, nowMs);
+  if (dialogVisible) {
+    drawActiveDialog(cr, svc, card, vs, nowMs, effSx, effSy);
   }
 }
 

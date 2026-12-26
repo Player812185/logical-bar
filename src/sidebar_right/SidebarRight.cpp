@@ -158,6 +158,7 @@ SidebarRight::~SidebarRight() {
   // Drop the callback capturing `this` so the service can't call into a dead
   // object.
   svc_.quickToggles.onRequestCloseSidebar = nullptr;
+  vs_.releaseRenderCaches();
   if (surface_.surface())
     wl_.removeDismissableSurface(surface_.surface());
   surface_.destroy();
@@ -251,6 +252,7 @@ void SidebarRight::close() {
   centerOpacityAnim_.animateTo(1.0, motion::effectsDefault(), now);
   todoModalAnim_.animateTo(0.0, motion::spatialDefault(), now);
   dialogAnim_.animateTo(0.0, motion::spatialDefault(), now);
+  vs_.releaseRenderCaches();
   if (surface_.surface())
     wl_.removeDismissableSurface(surface_.surface());
   // Destroy immediately so Hyprland plays native slide right exit animation
@@ -644,6 +646,7 @@ void SidebarRight::tick(double nowMs) {
     vs_.renderedDialog = RightDialogKind::None;
     vs_.dialogOriginRect = {};
     vs_.dialogOriginType.clear();
+    vs_.releaseRenderCaches();
   }
 
   if (dirty)
@@ -746,6 +749,7 @@ void SidebarRight::requestRedraw() {
 void SidebarRight::render(cairo_t *cr, int w, int h) {
   uint64_t ts = (lastTickMs_ > 0.0) ? static_cast<uint64_t>(lastTickMs_)
                                     : steadyNowMs();
+  vs_.dialogAnimRunning = dialogAnim_.running();
   bool logFrame = dialogAnim_.running() || dlgLogFramesLeft_ > 0;
   double t0 = logFrame ? steadyNowMsF() : 0.0;
   renderSidebarRight(cr, svc_, w, h, vs_, ts);
@@ -829,6 +833,9 @@ void SidebarRight::openDialog(RightDialogKind kind,
 
   dialogAnim_.setImmediate(0.0);
   dialogAnim_.animateTo(1.0, motion::spatialDefault(), steadyNowMsF());
+  vs_.dialogContentCache.invalidate();
+  vs_.dialogContentHits.clear();
+  vs_.dialogContentCacheKey = 0;
   dlgLogFramesLeft_ = 30;
   dlgLastFrameMs_ = 0.0;
   dlgDirtyReason_ = "openDialog";
