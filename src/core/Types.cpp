@@ -19,6 +19,12 @@ uint64_t steadyNowMs() {
           .count());
 }
 
+double steadyNowMsF() {
+  using namespace std::chrono;
+  return duration<double, std::milli>(steady_clock::now().time_since_epoch())
+      .count();
+}
+
 std::string homeDir() {
   const char *h = std::getenv("HOME");
   return (h && *h) ? std::string(h) : "/tmp";

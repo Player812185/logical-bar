@@ -14,7 +14,13 @@ public:
   SidebarLeft(WaylandApp &wl, BarServices &svc);
   ~SidebarLeft();
 
-  void setOutput(OutputInfo *out) { output_ = out; }
+  void setOutput(OutputInfo *out) {
+    if (output_ == out)
+      return;
+    output_ = out;
+    if (open_ && !vs_.detached && layerSurface_.isCreated())
+      close();
+  }
   void open();
   void close();
   void toggle();
@@ -24,7 +30,7 @@ public:
   void applyConfig();
   bool isOpen() const { return open_; }
 
-  void tick(uint64_t nowMs);
+  void tick(double nowMs);
   uint64_t nextWakeupMs(uint64_t nowMs) const;
   void requestRedraw();
 
@@ -39,7 +45,7 @@ private:
   void computeBarMargins(int32_t &outTop, int32_t &outBottom,
                          int32_t &outExclusiveZone) const;
   void updateLayerGeometry();
-  void updateInputRect();
+  void updateInputRect(bool allowCommit = true);
   void switchTab(int nextTab);
   void setLangDialogOpen(bool show, bool isTarget = false);
   void render(cairo_t *cr, int w, int h);
@@ -69,6 +75,7 @@ private:
   int lastTabIdx_ = -1;
 
   bool open_ = false;
+  double lastTickMs_ = 0.0;
   double pointerX_ = 0.0;
   double pointerY_ = 0.0;
   int lastHoverAnimId_ = 0;

@@ -32,7 +32,13 @@ public:
   OnScreenDisplay(WaylandApp &wl, BarServices &svc);
   ~OnScreenDisplay();
 
-  void setOutput(OutputInfo *out) { output_ = out; }
+  void setOutput(OutputInfo *out) {
+    if (output_ == out)
+      return;
+    output_ = out;
+    if (surface_.isCreated())
+      hideImmediate();
+  }
   void show(OsdKind kind, const std::string &protectionMsg = "");
   void hide();
   void hideImmediate();

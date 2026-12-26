@@ -53,6 +53,7 @@ struct OutputInfo {
 
 struct ShmSlot {
   wl_buffer *buffer = nullptr;
+  cairo_surface_t *cairoSurf = nullptr;
   void *data = nullptr;
   size_t size = 0;
   int width = 0;

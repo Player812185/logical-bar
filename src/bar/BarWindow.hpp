@@ -23,7 +23,7 @@ public:
   void destroy();
   void applyConfig();
   void requestRedraw();
-  void tick(uint64_t nowMs);
+  void tick(double nowMs);
   uint64_t nextWakeupMs(uint64_t nowMs) const;
 
   const std::string &outputName() const { return outputName_; }
@@ -62,7 +62,7 @@ private:
   void handleLeave();
   void handleButton(uint32_t button, bool pressed, double x, double y);
   void handleAxis(double dx, double dy);
-  void updateInputMask();
+  void updateInputMask(bool allowCommit = true);
   bool shouldHide() const;
   bool mustShow() const;
   void updateExclusiveZone();

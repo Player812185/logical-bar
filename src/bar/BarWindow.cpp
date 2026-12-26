@@ -145,7 +145,7 @@ void BarWindow::updateExclusiveZone() {
   surface_.setExclusiveZone(zone);
 }
 
-void BarWindow::updateInputMask() {
+void BarWindow::updateInputMask(bool allowCommit) {
   if (!surface_.isCreated())
     return;
   const auto &cfg = svc_.cfg.config();
@@ -157,7 +157,8 @@ void BarWindow::updateInputMask() {
                barH + barSlide_.value());
   int ih = std::max(1, static_cast<int>(std::ceil(visibleH)));
   int iy = cfg.bottom ? (surface_.height() - ih) : 0;
-  if (surface_.setInputRect(0, iy, surface_.width(), ih)) {
+  if (surface_.setInputRect(0, iy, surface_.width(), ih) && allowCommit &&
+      !surface_.isDirty()) {
     surface_.commitState();
   }
 }
@@ -214,9 +215,10 @@ void BarWindow::moveTrayItemToOverflow(const std::string &itemId) {
   svc_.cfg.setPinnedTrayItems(pins);
 }
 
-void BarWindow::tick(uint64_t nowMs) {
+void BarWindow::tick(double nowMs) {
   if (!surface_.isCreated())
     return;
+  uint64_t nowMsU = static_cast<uint64_t>(nowMs);
   bool dirty = false;
   const auto &cfg = svc_.cfg.config();
   const auto &ap = svc_.cfg.appearance();
@@ -232,18 +234,18 @@ void BarWindow::tick(uint64_t nowMs) {
   // Super hold for workspace numbers
   if (svc_.state.superDown) {
     if (superHoldStartMs_ == 0)
-      superHoldStartMs_ = nowMs;
+      superHoldStartMs_ = nowMsU;
     if (!superNumberShown_ &&
-        nowMs >= superHoldStartMs_ +
-                     static_cast<uint64_t>(std::max(0, cfg.wsShowNumberDelay))) {
+        nowMsU >= superHoldStartMs_ +
+                      static_cast<uint64_t>(std::max(0, cfg.wsShowNumberDelay))) {
       superNumberShown_ = true;
       superNumAnim_.animateTo(1.0, motion::spatialFast(), nowMs);
       dirty = true;
     }
     if (cfg.autoHideShowOnSuper && !svc_.state.superShowBar &&
-        nowMs >= superHoldStartMs_ +
-                     static_cast<uint64_t>(
-                         std::max(0, cfg.autoHideShowOnSuperDelay))) {
+        nowMsU >= superHoldStartMs_ +
+                      static_cast<uint64_t>(
+                          std::max(0, cfg.autoHideShowOnSuperDelay))) {
       svc_.state.superShowBar = true;
       dirty = true;
     }
@@ -522,7 +524,7 @@ void BarWindow::tick(uint64_t nowMs) {
 
   // Recording pulse
   if (svc_.recording.state().active && !svc_.recording.state().paused) {
-    recPulsePhase_ = static_cast<double>(nowMs % 1400) / 1400.0;
+    recPulsePhase_ = std::fmod(nowMs, 1400.0) / 1400.0;
     dirty = true;
   }
 
@@ -578,7 +580,8 @@ void BarWindow::tick(uint64_t nowMs) {
   // Delayed tray tooltip
   if (hovered_ && !trayDragging_ && hoverKind_ == BarHitKind::TrayItem &&
       !tooltipShownForHover_ && hoverSinceMs_ > 0 &&
-      nowMs >= hoverSinceMs_ + 350 && !popups_.isInteractiveMenuOpen()) {
+      static_cast<uint64_t>(nowMs) >= hoverSinceMs_ + 350 &&
+      !popups_.isInteractiveMenuOpen()) {
     if (hoverIndex_ >= 0 &&
         static_cast<size_t>(hoverIndex_) < layout_.pinnedTray.size()) {
       const auto &item = layout_.pinnedTray[hoverIndex_];
@@ -593,7 +596,7 @@ void BarWindow::tick(uint64_t nowMs) {
   }
 
   if (barSlide_.running())
-    updateInputMask();
+    updateInputMask(!dirty);
   if (dirty)
     surface_.requestFrame();
 }

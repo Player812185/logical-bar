@@ -15,10 +15,10 @@ enum class Align { Left, Center, Right };
 
 class HoverAnimSet {
 public:
-  void setHovered(int id, uint64_t nowMs);
-  void setPressed(int id, bool pressed, uint64_t nowMs);
-  void onPointerLeave(uint64_t nowMs);
-  bool tick(uint64_t nowMs, bool active = true);
+  void setHovered(int id, double nowMs);
+  void setPressed(int id, bool pressed, double nowMs);
+  void onPointerLeave(double nowMs);
+  bool tick(double nowMs, bool active = true);
   bool running() const;
   double hover(int id) const;
   double press(int id) const;

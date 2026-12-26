@@ -131,7 +131,7 @@ void SidebarLeft::applyConfig() {
     requestRedraw();
 }
 
-void SidebarLeft::updateInputRect() {
+void SidebarLeft::updateInputRect(bool allowCommit) {
   if (vs_.detached || !layerSurface_.isCreated())
     return;
   int32_t h = layerSurface_.height();
@@ -142,7 +142,8 @@ void SidebarLeft::updateInputRect() {
                          : widthAnim_.value();
   int32_t w = static_cast<int32_t>(std::ceil(std::clamp(
       rightEdge, 100.0, static_cast<double>(kWidthExtended + kElevationMargin))));
-  if (layerSurface_.setInputRect(0, 0, w, h))
+  if (layerSurface_.setInputRect(0, 0, w, h) && allowCommit &&
+      !layerSurface_.isDirty())
     layerSurface_.commitState();
 }
 
@@ -156,7 +157,7 @@ void SidebarLeft::switchTab(int nextTab) {
   vs_.activeTabIndex = nextTab;
   setLangDialogOpen(false);
   vs_.aiPkgView.resetPrompt();
-  uint64_t now = steadyNowMs();
+  double now = steadyNowMsF();
   if (nextTab < static_cast<int>(vs_.lastTabRects.size())) {
     double relLeft = vs_.lastTabRects[nextTab].x - vs_.lastToolbarBarRect.x;
     double relRight = relLeft + vs_.lastTabRects[nextTab].w;
@@ -171,7 +172,7 @@ void SidebarLeft::switchTab(int nextTab) {
 }
 
 void SidebarLeft::setLangDialogOpen(bool show, bool isTarget) {
-  uint64_t now = steadyNowMs();
+  double now = steadyNowMsF();
   if (show) {
     vs_.langDialogIsTarget = isTarget;
     vs_.showLangDialog = true;
@@ -265,7 +266,7 @@ void SidebarLeft::toggleDetach() {
 void SidebarLeft::toggleExtend() {
   vs_.extended = !vs_.extended;
   int32_t targetW = vs_.extended ? kWidthExtended : kWidthNormal;
-  widthAnim_.animateTo(targetW, motion::pixelSpatialDefault(), steadyNowMs());
+  widthAnim_.animateTo(targetW, motion::pixelSpatialDefault(), steadyNowMsF());
   if (!vs_.detached && layerSurface_.isCreated())
     updateLayerGeometry();
   else
@@ -283,9 +284,10 @@ void SidebarLeft::togglePin() {
   }
 }
 
-void SidebarLeft::tick(uint64_t nowMs) {
+void SidebarLeft::tick(double nowMs) {
   if (!open_)
     return;
+  lastTickMs_ = nowMs;
   bool dirty = false;
 
   if (!vs_.detached && layerSurface_.isCreated()) {
@@ -356,14 +358,15 @@ void SidebarLeft::tick(uint64_t nowMs) {
       vs_.activeTabIndex < static_cast<int>(vs_.tabs.size()) &&
       vs_.tabs[vs_.activeTabIndex] == SlTabKind::Intelligence) {
     if (vs_.aiPkgView.tick(
-            nowMs, svc_.packages.stateFor(vs_.aiPkgView.spec().packageName))) {
+            static_cast<uint64_t>(nowMs),
+            svc_.packages.stateFor(vs_.aiPkgView.spec().packageName))) {
       dirty = true;
     }
   }
 
   if (dirty) {
     requestRedraw();
-    updateInputRect();
+    updateInputRect(false);
   }
 }
 
@@ -400,7 +403,9 @@ void SidebarLeft::requestRedraw() {
 }
 
 void SidebarLeft::render(cairo_t *cr, int w, int h) {
-  renderSidebarLeft(cr, svc_, w, h, vs_, steadyNowMs());
+  uint64_t ts = (lastTickMs_ > 0.0) ? static_cast<uint64_t>(lastTickMs_)
+                                    : steadyNowMs();
+  renderSidebarLeft(cr, svc_, w, h, vs_, ts);
   if (!tabIndInit_ && !vs_.lastTabRects.empty() &&
       vs_.activeTabIndex < static_cast<int>(vs_.lastTabRects.size())) {
     double left =
@@ -416,15 +421,18 @@ void SidebarLeft::render(cairo_t *cr, int w, int h) {
     tabIndInit_ = true;
     lastTabIdx_ = vs_.activeTabIndex;
   }
-  updateInputRect();
+  // Apply input region without issuing a mid-render commit; drawFrame() commits
+  // buffer + input region atomically right after onRender returns.
+  updateInputRect(false);
 }
 
 void SidebarLeft::handleMotion(double x, double y) {
   pointerX_ = x;
   pointerY_ = y;
   auto hit = hitTestSidebarLeft(vs_, x, y);
-  uint64_t now = steadyNowMs();
-  vs_.hoverAnims.setHovered(hit.animId, now);
+  double nowF = steadyNowMsF();
+  uint64_t now = static_cast<uint64_t>(nowF);
+  vs_.hoverAnims.setHovered(hit.animId, nowF);
   bool changed = (hit.animId != lastHoverAnimId_);
   lastHoverAnimId_ = hit.animId;
   CursorKind cursor = CursorKind::Default;
@@ -457,8 +465,9 @@ void SidebarLeft::handleMotion(double x, double y) {
 
 void SidebarLeft::handleLeave() {
   lastHoverAnimId_ = 0;
-  uint64_t now = steadyNowMs();
-  vs_.hoverAnims.onPointerLeave(now);
+  double nowF = steadyNowMsF();
+  uint64_t now = static_cast<uint64_t>(nowF);
+  vs_.hoverAnims.onPointerLeave(nowF);
   vs_.aiPkgView.handleLeave(now);
   wl_.setCursor(CursorKind::Default);
   requestRedraw();

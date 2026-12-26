@@ -413,10 +413,10 @@ uint64_t SessionScreen::nextWakeupMs(uint64_t) const {
     return std::numeric_limits<uint64_t>::max();
   for (int i = 0; i < kActionCount; ++i) {
     if (radiusAnims_[i].running())
-      return 16;
+      return surface_.isFramePending() ? 50 : 0;
   }
   if (hoverAnims_.running() || pillWAnim_.running())
-    return 16;
+    return surface_.isFramePending() ? 50 : 0;
   return std::numeric_limits<uint64_t>::max();
 }
 

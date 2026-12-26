@@ -26,6 +26,8 @@ inline double snapDevice(cairo_t *cr, double v) {
 struct ScratchMeasureCtx {
   cairo_surface_t *surf = nullptr;
   cairo_t *cr = nullptr;
+  PangoLayout *textLayout = nullptr;
+  PangoLayout *symbolLayout = nullptr;
 
   cairo_t *get() {
     if (!cr) {
@@ -41,6 +43,14 @@ struct ScratchMeasureCtx {
   }
 
   void reset() {
+    if (textLayout) {
+      g_object_unref(textLayout);
+      textLayout = nullptr;
+    }
+    if (symbolLayout) {
+      g_object_unref(symbolLayout);
+      symbolLayout = nullptr;
+    }
     if (cr) {
       cairo_destroy(cr);
       cr = nullptr;
@@ -73,6 +83,29 @@ inline void configureCrispContext(cairo_t *cr, PangoContext *ctx, bool hintOn) {
         slot, hintOn ? CAIRO_HINT_METRICS_ON : CAIRO_HINT_METRICS_OFF);
   }
   pango_cairo_context_set_font_options(ctx, slot);
+}
+
+PangoLayout *acquireLayout(cairo_t *cr, bool hintOn) {
+  if (!cr)
+    return nullptr;
+  PangoLayout *&slot =
+      hintOn ? gScratchMeasure.textLayout : gScratchMeasure.symbolLayout;
+  if (!slot) {
+    slot = pango_cairo_create_layout(cr);
+    if (!slot)
+      return nullptr;
+  }
+  pango_cairo_update_layout(cr, slot);
+  configureCrispContext(cr, pango_layout_get_context(slot), hintOn);
+  pango_layout_set_attributes(slot, nullptr);
+  pango_layout_set_width(slot, -1);
+  pango_layout_set_height(slot, -1);
+  pango_layout_set_ellipsize(slot, PANGO_ELLIPSIZE_NONE);
+  pango_layout_set_wrap(slot, PANGO_WRAP_WORD_CHAR);
+  pango_layout_set_alignment(slot, PANGO_ALIGN_LEFT);
+  pango_layout_set_single_paragraph_mode(slot, FALSE);
+  pango_layout_context_changed(slot);
+  return slot;
 }
 
 bool isValidUtf8(std::string_view s) {
@@ -113,44 +146,72 @@ bool isValidUtf8(std::string_view s) {
 
 struct TextFontKey {
   std::string family;
-  uint64_t sizeBits = 0;
+  int sizeCenti = 0;
   int weight = 0;
   int widthAxis = 0;
-  bool operator==(const TextFontKey &o) const {
-    return sizeBits == o.sizeBits && weight == o.weight &&
-           widthAxis == o.widthAxis && family == o.family;
+};
+
+struct TextFontKeyView {
+  std::string_view family;
+  int sizeCenti = 0;
+  int weight = 0;
+  int widthAxis = 0;
+};
+
+struct TextFontKeyEq {
+  using is_transparent = void;
+  bool operator()(const TextFontKey &a, const TextFontKey &b) const {
+    return a.sizeCenti == b.sizeCenti && a.weight == b.weight &&
+           a.widthAxis == b.widthAxis && a.family == b.family;
+  }
+  bool operator()(const TextFontKey &a, const TextFontKeyView &b) const {
+    return a.sizeCenti == b.sizeCenti && a.weight == b.weight &&
+           a.widthAxis == b.widthAxis && a.family == b.family;
+  }
+  bool operator()(const TextFontKeyView &a, const TextFontKey &b) const {
+    return b.sizeCenti == a.sizeCenti && b.weight == a.weight &&
+           b.widthAxis == a.widthAxis && b.family == a.family;
   }
 };
 
 struct TextFontKeyHash {
-  size_t operator()(const TextFontKey &k) const {
-    size_t h = std::hash<std::string>{}(k.family);
-    h ^= std::hash<uint64_t>{}(k.sizeBits) + 0x9e3779b9 + (h << 6) + (h >> 2);
-    h ^= std::hash<int>{}(k.weight) + 0x9e3779b9 + (h << 6) + (h >> 2);
-    h ^= std::hash<int>{}(k.widthAxis) + 0x9e3779b9 + (h << 6) + (h >> 2);
+  using is_transparent = void;
+  static size_t compute(std::string_view family, int sizeCenti, int weight,
+                        int widthAxis) {
+    size_t h = std::hash<std::string_view>{}(family);
+    h ^= std::hash<int>{}(sizeCenti) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    h ^= std::hash<int>{}(weight) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    h ^= std::hash<int>{}(widthAxis) + 0x9e3779b9 + (h << 6) + (h >> 2);
     return h;
+  }
+  size_t operator()(const TextFontKey &k) const {
+    return compute(k.family, k.sizeCenti, k.weight, k.widthAxis);
+  }
+  size_t operator()(const TextFontKeyView &k) const {
+    return compute(k.family, k.sizeCenti, k.weight, k.widthAxis);
   }
 };
 
 struct SymbolFontKey {
-  uint64_t sizeBits = 0;
-  uint64_t fillBits = 0;
+  int sizeCenti = 0;
+  int fillPct = 0;
   int wght = 0;
   bool operator==(const SymbolFontKey &o) const {
-    return sizeBits == o.sizeBits && fillBits == o.fillBits && wght == o.wght;
+    return sizeCenti == o.sizeCenti && fillPct == o.fillPct && wght == o.wght;
   }
 };
 
 struct SymbolFontKeyHash {
   size_t operator()(const SymbolFontKey &k) const {
-    size_t h = std::hash<uint64_t>{}(k.sizeBits);
-    h ^= std::hash<uint64_t>{}(k.fillBits) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    size_t h = std::hash<int>{}(k.sizeCenti);
+    h ^= std::hash<int>{}(k.fillPct) + 0x9e3779b9 + (h << 6) + (h >> 2);
     h ^= std::hash<int>{}(k.wght) + 0x9e3779b9 + (h << 6) + (h >> 2);
     return h;
   }
 };
 
-std::unordered_map<TextFontKey, PangoFontDescription *, TextFontKeyHash>
+std::unordered_map<TextFontKey, PangoFontDescription *, TextFontKeyHash,
+                   TextFontKeyEq>
     gTextFontCache;
 std::unordered_map<SymbolFontKey, PangoFontDescription *, SymbolFontKeyHash>
     gSymbolFontCache;
@@ -158,15 +219,15 @@ std::unordered_map<SymbolFontKey, PangoFontDescription *, SymbolFontKeyHash>
 PangoFontDescription *getTextFontDesc(const std::string &family, double sizePx,
                                       int weight, int widthAxis) {
   double clampedSize = std::max(1.0, sizePx);
-  TextFontKey key{family, std::bit_cast<uint64_t>(clampedSize), weight,
-                  widthAxis};
-  auto it = gTextFontCache.find(key);
+  int sizeCenti = static_cast<int>(std::round(clampedSize * 100.0));
+  TextFontKeyView view{family, sizeCenti, weight, widthAxis};
+  auto it = gTextFontCache.find(view);
   if (it != gTextFontCache.end())
     return it->second;
 
   PangoFontDescription *desc = pango_font_description_new();
   pango_font_description_set_family(desc, family.c_str());
-  pango_font_description_set_absolute_size(desc, clampedSize * PANGO_SCALE);
+  pango_font_description_set_absolute_size(desc, (sizeCenti / 100.0) * PANGO_SCALE);
   if (family.find("Google Sans Flex") != std::string::npos) {
     // Qt leaves Google Sans Flex at default opsz=18 and renders light-on-dark
     // ~35 weight units lighter than Cairo sRGB alpha blending. Pango 1.58
@@ -184,32 +245,37 @@ PangoFontDescription *getTextFontDesc(const std::string &family, double sizePx,
   } else {
     pango_font_description_set_weight(desc, static_cast<PangoWeight>(weight));
   }
-  if (gTextFontCache.size() > 256) {
+  if (gTextFontCache.size() > 512) {
     for (auto &[k, d] : gTextFontCache)
       pango_font_description_free(d);
     gTextFontCache.clear();
   }
-  gTextFontCache.emplace(std::move(key), desc);
+  gTextFontCache.emplace(TextFontKey{family, sizeCenti, weight, widthAxis}, desc);
   return desc;
 }
 
 PangoFontDescription *getSymbolFontDesc(double iconSizePx, double clampedFill,
                                         int wght) {
-  SymbolFontKey key{std::bit_cast<uint64_t>(iconSizePx),
-                    std::bit_cast<uint64_t>(clampedFill), wght};
+  int sizeCenti =
+      static_cast<int>(std::round(std::max(1.0, iconSizePx) * 100.0));
+  int fillPct =
+      std::clamp(static_cast<int>(std::round(clampedFill * 100.0)), 0, 100);
+  SymbolFontKey key{sizeCenti, fillPct, wght};
   auto it = gSymbolFontCache.find(key);
   if (it != gSymbolFontCache.end())
     return it->second;
 
   PangoFontDescription *desc = pango_font_description_new();
   pango_font_description_set_family(desc, "Material Symbols Rounded");
-  pango_font_description_set_absolute_size(desc, iconSizePx * PANGO_SCALE);
+  pango_font_description_set_absolute_size(desc,
+                                           (sizeCenti / 100.0) * PANGO_SCALE);
   pango_font_description_set_weight(desc, PANGO_WEIGHT_NORMAL);
   char varBuf[96];
-  std::snprintf(varBuf, sizeof(varBuf), "FILL=%.1f,opsz=%.1f,wght=%d",
-                clampedFill, std::clamp(iconSizePx, 20.0, 48.0), wght);
+  std::snprintf(varBuf, sizeof(varBuf), "FILL=%.2f,opsz=%.1f,wght=%d",
+                fillPct / 100.0, std::clamp(sizeCenti / 100.0, 20.0, 48.0),
+                wght);
   pango_font_description_set_variations(desc, varBuf);
-  if (gSymbolFontCache.size() > 128) {
+  if (gSymbolFontCache.size() > 1024) {
     for (auto &[k, d] : gSymbolFontCache)
       pango_font_description_free(d);
     gSymbolFontCache.clear();
@@ -246,7 +312,7 @@ void buildRoundedCornersPath(cairo_t *cr, double x, double y, double w,
 
 HoverAnimSet::Entry &HoverAnimSet::ensure(int id) { return map_[id]; }
 
-void HoverAnimSet::setHovered(int id, uint64_t nowMs) {
+void HoverAnimSet::setHovered(int id, double nowMs) {
   if (id == hoveredId_)
     return;
   if (hoveredId_ != 0) {
@@ -262,7 +328,7 @@ void HoverAnimSet::setHovered(int id, uint64_t nowMs) {
   }
 }
 
-void HoverAnimSet::setPressed(int id, bool pressed, uint64_t nowMs) {
+void HoverAnimSet::setPressed(int id, bool pressed, double nowMs) {
   if (pressed) {
     if (pressedId_ != 0 && pressedId_ != id) {
       auto it = map_.find(pressedId_);
@@ -287,12 +353,12 @@ void HoverAnimSet::setPressed(int id, bool pressed, uint64_t nowMs) {
   }
 }
 
-void HoverAnimSet::onPointerLeave(uint64_t nowMs) {
+void HoverAnimSet::onPointerLeave(double nowMs) {
   setHovered(0, nowMs);
   setPressed(0, false, nowMs);
 }
 
-bool HoverAnimSet::tick(uint64_t nowMs, bool active) {
+bool HoverAnimSet::tick(double nowMs, bool active) {
   bool dirty = false;
   for (auto it = map_.begin(); it != map_.end();) {
     if (!active) {
@@ -371,16 +437,14 @@ Vec2 measureUiText(cairo_t *cr, const std::string &text,
     safeStorage = lui::sanitizeUtf8(text);
     safe = safeStorage;
   }
-  PangoLayout *layout = pango_cairo_create_layout(useCr);
+  PangoLayout *layout = acquireLayout(useCr, true);
   if (!layout)
     return {0.0, 0.0};
-  configureCrispContext(useCr, pango_layout_get_context(layout), true);
   pango_layout_set_font_description(
       layout, getTextFontDesc(family, sizePx, weight, widthAxis));
   pango_layout_set_text(layout, safe.data(), static_cast<int>(safe.size()));
   int w = 0, h = 0;
   pango_layout_get_pixel_size(layout, &w, &h);
-  g_object_unref(layout);
   return {static_cast<double>(w), static_cast<double>(h)};
 }
 
@@ -397,10 +461,9 @@ Vec2 measureUiTextWrapped(const std::string &text, const std::string &family,
     safeStorage = lui::sanitizeUtf8(text);
     safe = safeStorage;
   }
-  PangoLayout *layout = pango_cairo_create_layout(cr);
+  PangoLayout *layout = acquireLayout(cr, true);
   if (!layout)
     return {0.0, 0.0};
-  configureCrispContext(cr, pango_layout_get_context(layout), true);
   pango_layout_set_font_description(layout,
                                     getTextFontDesc(family, sizePx, weight, 100));
   pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
@@ -410,7 +473,6 @@ Vec2 measureUiTextWrapped(const std::string &text, const std::string &family,
   pango_layout_set_text(layout, safe.data(), static_cast<int>(safe.size()));
   int w = 0, h = 0;
   pango_layout_get_pixel_size(layout, &w, &h);
-  g_object_unref(layout);
   return {static_cast<double>(w), static_cast<double>(h)};
 }
 
@@ -426,12 +488,11 @@ void drawUiText(cairo_t *cr, const std::string &text, const Color &color,
   }
 
   cairo_save(cr);
-  PangoLayout *layout = pango_cairo_create_layout(cr);
+  PangoLayout *layout = acquireLayout(cr, true);
   if (!layout) {
     cairo_restore(cr);
     return;
   }
-  configureCrispContext(cr, pango_layout_get_context(layout), true);
   pango_layout_set_font_description(
       layout, getTextFontDesc(opts.family, opts.sizePx, opts.weight, opts.width));
 
@@ -462,15 +523,15 @@ void drawUiText(cairo_t *cr, const std::string &text, const Color &color,
 
   pango_layout_set_text(layout, safe.data(), static_cast<int>(safe.size()));
 
-  int tw = 0, th = 0;
-  pango_layout_get_pixel_size(layout, &tw, &th);
+  int pw = 0, ph = 0;
+  pango_layout_get_size(layout, &pw, &ph);
+  double th = static_cast<double>(ph) / static_cast<double>(PANGO_SCALE);
 
-  double dx = snapDevice(cr, box.x);
+  double dx = box.x;
   double dy = box.y;
   if (box.h > 0.0 && !opts.wrap) {
     dy = box.y + (box.h - th) * 0.5;
   }
-  dy = snapDevice(cr, dy);
 
   // Give 1px safety margin on clip horizontally to avoid clipping negative left
   // side-bearings (e.g. Google Sans Flex glyphs at 1x scale).
@@ -482,7 +543,6 @@ void drawUiText(cairo_t *cr, const std::string &text, const Color &color,
   lui::setColor(cr, color, opts.alpha);
   cairo_move_to(cr, dx, dy);
   pango_cairo_show_layout(cr, layout);
-  g_object_unref(layout);
   cairo_restore(cr);
 }
 
@@ -497,34 +557,38 @@ void drawSymbol(cairo_t *cr, const std::string &name, double iconSizePx,
                  : static_cast<int>(std::round(360.0 + 180.0 * clampedFill));
 
   cairo_save(cr);
-  PangoLayout *layout = pango_cairo_create_layout(cr);
+  PangoLayout *layout = acquireLayout(cr, false);
   if (!layout) {
     cairo_restore(cr);
     return;
   }
-  configureCrispContext(cr, pango_layout_get_context(layout), false);
   pango_layout_set_font_description(
       layout, getSymbolFontDesc(iconSizePx, clampedFill, wght));
 
   pango_layout_set_text(layout, name.c_str(), static_cast<int>(name.size()));
   PangoRectangle ink{}, logical{};
-  pango_layout_get_pixel_extents(layout, &ink, &logical);
+  pango_layout_get_extents(layout, &ink, &logical);
 
-  double drawX = -(logical.x + logical.width * 0.5);
-  double drawY = -(logical.y + logical.height * 0.5);
-  if (ink.width > 0 && ink.height > 0 && ink.width < logical.width * 2) {
-    // Center on ink box slightly blended with logical center for optical balance
-    drawX = -(ink.x + ink.width * 0.5);
-    drawY = -(ink.y + ink.height * 0.5);
+  const double invScale = 1.0 / static_cast<double>(PANGO_SCALE);
+  double lx = logical.x * invScale, lw = logical.width * invScale;
+  double ly = logical.y * invScale, lh = logical.height * invScale;
+  double ix = ink.x * invScale, iw = ink.width * invScale;
+  double iy = ink.y * invScale, ih = ink.height * invScale;
+
+  double drawX = -(lx + lw * 0.5);
+  double drawY = -(ly + lh * 0.5);
+  if (iw > 0.0 && ih > 0.0 && iw < lw * 2.0) {
+    // Center on ink box for optical balance at subpixel precision
+    drawX = -(ix + iw * 0.5);
+    drawY = -(iy + ih * 0.5);
   }
 
-  cairo_translate(cr, snapDevice(cr, cx), snapDevice(cr, cy));
+  cairo_translate(cr, cx, cy);
   if (std::abs(rotationRad) > 1e-4)
     cairo_rotate(cr, rotationRad);
   lui::setColor(cr, color);
   cairo_move_to(cr, drawX, drawY);
   pango_cairo_show_layout(cr, layout);
-  g_object_unref(layout);
   cairo_restore(cr);
 }
 

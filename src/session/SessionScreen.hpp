@@ -46,7 +46,13 @@ public:
   SessionScreen(WaylandApp &wl, BarServices &svc);
   ~SessionScreen();
 
-  void setOutput(OutputInfo *out) { output_ = out; }
+  void setOutput(OutputInfo *out) {
+    if (output_ == out)
+      return;
+    output_ = out;
+    if (open_ && surface_.isCreated())
+      close();
+  }
   void open();
   void close();
   void toggle();

@@ -1,5 +1,7 @@
 #include "wayland/WaylandApp.hpp"
 
+#include "services/ProcessRunner.hpp"
+
 #include "cursor-shape-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
 #include "hyprland-focus-grab-v1-client-protocol.h"
@@ -375,8 +377,13 @@ void WaylandSurfaceBase::requestFrame() {
 
 ShmSlot *WaylandSurfaceBase::acquireSlot(int w, int h) {
   for (auto &s : slots_) {
+    if (!s.busy && s.data != nullptr && (s.width != w || s.height != h)) {
+      WaylandApp::destroyShmSlot(s);
+    }
+  }
+  for (auto &s : slots_) {
     if (!s.busy) {
-      if (s.width != w || s.height != h || !s.buffer) {
+      if (s.width != w || s.height != h || !s.buffer || !s.cairoSurf) {
         WaylandApp::destroyShmSlot(s);
         if (!WaylandApp::allocateShmSlot(app_.shm(), s, w, h))
           return nullptr;
@@ -397,17 +404,15 @@ void WaylandSurfaceBase::drawFrame() {
   int bufH = std::max(1, static_cast<int>(std::round(height_ * scale)));
 
   ShmSlot *slot = acquireSlot(bufW, bufH);
-  if (!slot) {
+  if (!slot || !slot->cairoSurf) {
     dirty_ = true;
     return;
   }
 
-  std::memset(slot->data, 0, slot->size);
-
-  cairo_surface_t *cs = cairo_image_surface_create_for_data(
-      static_cast<unsigned char *>(slot->data), CAIRO_FORMAT_ARGB32, bufW, bufH,
-      slot->stride);
-  cairo_t *cr = cairo_create(cs);
+  cairo_t *cr = cairo_create(slot->cairoSurf);
+  cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+  cairo_paint(cr);
+  cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
   cairo_scale(cr, scale, scale);
   if (hasPaintBounds_ && paintW_ > 0 && paintH_ > 0) {
     cairo_rectangle(cr, paintX_, paintY_, paintW_, paintH_);
@@ -416,8 +421,7 @@ void WaylandSurfaceBase::drawFrame() {
   if (onRender)
     onRender(cr, width_, height_);
   cairo_destroy(cr);
-  cairo_surface_flush(cs);
-  cairo_surface_destroy(cs);
+  cairo_surface_flush(slot->cairoSurf);
 
   slot->busy = true;
   wl_surface_attach(surface_, slot->buffer, 0, 0);
@@ -570,10 +574,11 @@ void LayerSurface::handleConfigure(uint32_t, uint32_t w, uint32_t h) {
   width_ = (w > 0) ? static_cast<int>(w) : reqWidth_;
   height_ = (h > 0) ? static_cast<int>(h) : reqHeight_;
   configured_ = true;
-  if (onConfigured)
-    onConfigured(width_, height_);
+  auto cb = onConfigured;
   dirty_ = true;
   drawFrame();
+  if (cb)
+    cb(width_, height_);
 }
 
 // =========================================================================
@@ -654,10 +659,11 @@ void XdgWindow::handleSurfaceConfigure(uint32_t) {
   width_ = (pendingW_ > 0) ? pendingW_ : reqWidth_;
   height_ = (pendingH_ > 0) ? pendingH_ : reqHeight_;
   configured_ = true;
-  if (onConfigured)
-    onConfigured(width_, height_);
+  auto cb = onConfigured;
   dirty_ = true;
   drawFrame();
+  if (cb)
+    cb(width_, height_);
 }
 
 // =========================================================================
@@ -847,10 +853,11 @@ void PopupSurface::handleSurfaceConfigure(uint32_t) {
   width_ = (pendingW_ > 0) ? pendingW_ : reqWidth_;
   height_ = (pendingH_ > 0) ? pendingH_ : reqHeight_;
   configured_ = true;
-  if (onConfigured)
-    onConfigured(width_, height_);
+  auto cb = onConfigured;
   dirty_ = true;
   drawFrame();
+  if (cb)
+    cb(width_, height_);
 }
 
 // =========================================================================
@@ -863,8 +870,14 @@ WaylandApp::~WaylandApp() { shutdown(); }
 bool WaylandApp::allocateShmSlot(wl_shm *shm, ShmSlot &slot, int w, int h) {
   if (!shm || w <= 0 || h <= 0)
     return false;
-  int stride = w * 4;
-  size_t size = static_cast<size_t>(stride) * static_cast<size_t>(h);
+  int stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, w);
+  if (stride <= 0)
+    return false;
+  size_t uStride = static_cast<size_t>(stride);
+  size_t uH = static_cast<size_t>(h);
+  if (uStride > static_cast<size_t>(std::numeric_limits<int32_t>::max()) / uH)
+    return false;
+  size_t size = uStride * uH;
   int fd = createAnonFile(size);
   if (fd < 0)
     return false;
@@ -873,9 +886,19 @@ bool WaylandApp::allocateShmSlot(wl_shm *shm, ShmSlot &slot, int w, int h) {
     close(fd);
     return false;
   }
+  cairo_surface_t *cs = cairo_image_surface_create_for_data(
+      static_cast<unsigned char *>(data), CAIRO_FORMAT_ARGB32, w, h, stride);
+  if (!cs || cairo_surface_status(cs) != CAIRO_STATUS_SUCCESS) {
+    if (cs)
+      cairo_surface_destroy(cs);
+    munmap(data, size);
+    close(fd);
+    return false;
+  }
   wl_shm_pool *pool = wl_shm_create_pool(shm, fd, static_cast<int32_t>(size));
   close(fd);
   if (!pool) {
+    cairo_surface_destroy(cs);
     munmap(data, size);
     return false;
   }
@@ -883,10 +906,12 @@ bool WaylandApp::allocateShmSlot(wl_shm *shm, ShmSlot &slot, int w, int h) {
       wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_ARGB8888);
   wl_shm_pool_destroy(pool);
   if (!buf) {
+    cairo_surface_destroy(cs);
     munmap(data, size);
     return false;
   }
   slot.buffer = buf;
+  slot.cairoSurf = cs;
   slot.data = data;
   slot.size = size;
   slot.width = w;
@@ -898,6 +923,10 @@ bool WaylandApp::allocateShmSlot(wl_shm *shm, ShmSlot &slot, int w, int h) {
 }
 
 void WaylandApp::destroyShmSlot(ShmSlot &slot) {
+  if (slot.cairoSurf) {
+    cairo_surface_destroy(slot.cairoSurf);
+    slot.cairoSurf = nullptr;
+  }
   if (slot.buffer) {
     wl_buffer_destroy(slot.buffer);
     slot.buffer = nullptr;
@@ -954,22 +983,35 @@ void WaylandApp::shutdown() {
     viewporter_ = nullptr;
   }
   if (pointer_) {
-    wl_pointer_destroy(pointer_);
+    if (wl_pointer_get_version(pointer_) >= WL_POINTER_RELEASE_SINCE_VERSION)
+      wl_pointer_release(pointer_);
+    else
+      wl_pointer_destroy(pointer_);
     pointer_ = nullptr;
   }
   if (keyboard_) {
-    wl_keyboard_destroy(keyboard_);
+    if (wl_keyboard_get_version(keyboard_) >= WL_KEYBOARD_RELEASE_SINCE_VERSION)
+      wl_keyboard_release(keyboard_);
+    else
+      wl_keyboard_destroy(keyboard_);
     keyboard_ = nullptr;
   }
   if (seat_) {
-    wl_seat_destroy(seat_);
+    if (wl_seat_get_version(seat_) >= WL_SEAT_RELEASE_SINCE_VERSION)
+      wl_seat_release(seat_);
+    else
+      wl_seat_destroy(seat_);
     seat_ = nullptr;
   }
   for (auto &o : outputs_) {
     if (o->xdgOutput)
       zxdg_output_v1_destroy(o->xdgOutput);
-    if (o->output)
-      wl_output_destroy(o->output);
+    if (o->output) {
+      if (wl_output_get_version(o->output) >= WL_OUTPUT_RELEASE_SINCE_VERSION)
+        wl_output_release(o->output);
+      else
+        wl_output_destroy(o->output);
+    }
   }
   outputs_.clear();
   if (xdgOutputMgr_) {
@@ -1183,6 +1225,8 @@ void WaylandApp::cleanupFocusGrab() {
   if (focusGrab_) {
     hyprland_focus_grab_v1_destroy(focusGrab_);
     focusGrab_ = nullptr;
+    if (display_)
+      wl_display_flush(display_);
   }
 }
 
@@ -1272,21 +1316,28 @@ void WaylandApp::onRegistryGlobal(uint32_t name, const char *iface,
 
 void WaylandApp::onRegistryRemove(uint32_t name) {
   std::string removedName;
+  bool removed = false;
   outputs_.erase(
       std::remove_if(outputs_.begin(), outputs_.end(),
                      [&](const std::unique_ptr<OutputInfo> &o) {
                        if (o->globalName == name) {
+                         removed = true;
                          removedName = o->name;
                          if (o->xdgOutput)
                            zxdg_output_v1_destroy(o->xdgOutput);
-                         if (o->output)
-                           wl_output_destroy(o->output);
+                         if (o->output) {
+                           if (wl_output_get_version(o->output) >=
+                               WL_OUTPUT_RELEASE_SINCE_VERSION)
+                             wl_output_release(o->output);
+                           else
+                             wl_output_destroy(o->output);
+                         }
                          return true;
                        }
                        return false;
                      }),
       outputs_.end());
-  if (!removedName.empty() && onOutputRemoved) {
+  if (removed && onOutputRemoved) {
     onOutputRemoved(removedName);
   }
 }
@@ -1304,7 +1355,10 @@ void WaylandApp::onSeatCapabilities(uint32_t caps) {
       wp_cursor_shape_device_v1_destroy(cursorShapeDev_);
       cursorShapeDev_ = nullptr;
     }
-    wl_pointer_destroy(pointer_);
+    if (wl_pointer_get_version(pointer_) >= WL_POINTER_RELEASE_SINCE_VERSION)
+      wl_pointer_release(pointer_);
+    else
+      wl_pointer_destroy(pointer_);
     pointer_ = nullptr;
   }
 
@@ -1312,7 +1366,10 @@ void WaylandApp::onSeatCapabilities(uint32_t caps) {
     keyboard_ = wl_seat_get_keyboard(seat_);
     wl_keyboard_add_listener(keyboard_, &kKeyboardListener, this);
   } else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && keyboard_) {
-    wl_keyboard_destroy(keyboard_);
+    if (wl_keyboard_get_version(keyboard_) >= WL_KEYBOARD_RELEASE_SINCE_VERSION)
+      wl_keyboard_release(keyboard_);
+    else
+      wl_keyboard_destroy(keyboard_);
     keyboard_ = nullptr;
     repeatActive_ = false;
   }
@@ -1344,46 +1401,55 @@ void WaylandApp::onPointerEnter(wl_surface *surf, double x, double y,
     wp_cursor_shape_device_v1_set_shape(cursorShapeDev_, serial,
                                         WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
   }
-  if (pointerSurface_ && pointerSurface_->onPointerEnter)
-    pointerSurface_->onPointerEnter(x, y);
+  if (pointerSurface_ && pointerSurface_->onPointerEnter) {
+    auto cb = pointerSurface_->onPointerEnter;
+    cb(x, y);
+  }
 }
 
 void WaylandApp::onPointerLeave(wl_surface *surf) {
   auto *ls = findSurface(surf);
   if (ls && ls == pointerSurface_) {
     pointerSurface_ = nullptr;
-    if (ls->onPointerLeave)
-      ls->onPointerLeave();
+    if (ls->onPointerLeave) {
+      auto cb = ls->onPointerLeave;
+      cb();
+    }
   }
 }
 
 void WaylandApp::onPointerMotion(double x, double y) {
   pointerX_ = x;
   pointerY_ = y;
-  if (pointerSurface_ && pointerSurface_->onPointerMotion)
-    pointerSurface_->onPointerMotion(x, y);
+  if (pointerSurface_ && pointerSurface_->onPointerMotion) {
+    auto cb = pointerSurface_->onPointerMotion;
+    cb(x, y);
+  }
 }
 
 void WaylandApp::onPointerButton(uint32_t serial, uint32_t button,
                                  uint32_t state) {
   if (pointerSurface_ && pointerSurface_->onPointerButton) {
-    pointerSurface_->onPointerButton(
-        button, state == WL_POINTER_BUTTON_STATE_PRESSED, pointerX_, pointerY_,
-        serial);
+    auto cb = pointerSurface_->onPointerButton;
+    cb(button, state == WL_POINTER_BUTTON_STATE_PRESSED, pointerX_, pointerY_,
+       serial);
   }
 }
 
 void WaylandApp::onPointerAxis(uint32_t axis, double value) {
   if (pointerSurface_ && pointerSurface_->onPointerAxis) {
+    auto cb = pointerSurface_->onPointerAxis;
     if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
-      pointerSurface_->onPointerAxis(0.0, value);
+      cb(0.0, value);
     else
-      pointerSurface_->onPointerAxis(value, 0.0);
+      cb(value, 0.0);
   }
 }
 
 void WaylandApp::onKeyboardKeymap(uint32_t fmt, int32_t fd, uint32_t size) {
-  if (fmt != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
+  if (fd < 0)
+    return;
+  if (fmt != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || size == 0) {
     close(fd);
     return;
   }
@@ -1412,8 +1478,10 @@ void WaylandApp::onKeyboardKeymap(uint32_t fmt, int32_t fd, uint32_t size) {
 
 void WaylandApp::onKeyboardEnter(wl_surface *surf) {
   keyboardSurface_ = findSurface(surf);
-  if (keyboardSurface_ && keyboardSurface_->onKeyboardFocus)
-    keyboardSurface_->onKeyboardFocus(true);
+  if (keyboardSurface_ && keyboardSurface_->onKeyboardFocus) {
+    auto cb = keyboardSurface_->onKeyboardFocus;
+    cb(true);
+  }
 }
 
 void WaylandApp::onKeyboardLeave(wl_surface *surf) {
@@ -1421,8 +1489,10 @@ void WaylandApp::onKeyboardLeave(wl_surface *surf) {
   repeatActive_ = false;
   if (ls && ls == keyboardSurface_) {
     keyboardSurface_ = nullptr;
-    if (ls->onKeyboardFocus)
-      ls->onKeyboardFocus(false);
+    if (ls->onKeyboardFocus) {
+      auto cb = ls->onKeyboardFocus;
+      cb(false);
+    }
   }
 }
 
@@ -1458,7 +1528,8 @@ void WaylandApp::dispatchKey(uint32_t key) {
     }
   }
 
-  keyboardSurface_->onKey(sym, currentMods_, utf8);
+  auto cb = keyboardSurface_->onKey;
+  cb(sym, currentMods_, utf8);
 }
 
 void WaylandApp::onKeyboardKey(uint32_t key, uint32_t state) {
@@ -1506,11 +1577,7 @@ void WaylandApp::onKeyboardRepeatInfo(int32_t rate, int32_t delay) {
 }
 
 void WaylandApp::setClipboardText(const std::string &text) {
-  FILE *p = popen("wl-copy 2>/dev/null", "w");
-  if (!p)
-    return;
-  fwrite(text.data(), 1, text.size(), p);
-  pclose(p);
+  ProcessRunner::spawnDetachedWithStdin({"wl-copy"}, text);
 }
 
 std::string WaylandApp::getClipboardText() {
