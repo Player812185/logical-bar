@@ -473,11 +473,9 @@ double drawAndroidQuickPanel(cairo_t *cr, const BarServices &svc, double x,
 
   double activeDialogFade =
       (vs.dialogOriginRect.w > 1.0 && !vs.dialogOriginType.empty())
-          ? std::clamp(vs.useLiveAnims
-                           ? vs.dialogFrac
-                           : (vs.activeDialog != RightDialogKind::None
-                                  ? 1.0
-                                  : vs.dialogFrac),
+          ? std::clamp((vs.activeDialog != RightDialogKind::None)
+                           ? 1.0
+                           : vs.dialogFrac,
                        0.0, 1.0)
           : 0.0;
 
@@ -2307,6 +2305,12 @@ uint64_t computeBackdropKey(const BarServices &svc, int winW, int winH,
   h = hashCombine(h, static_cast<uint64_t>(tm.pomodoroSecondsLeft));
   h = hashCombine(h, tm.stopwatchRunning ? 1 : 0);
   h = hashCombine(h, static_cast<uint64_t>(tm.stopwatchTime / 10));
+  bool sourceTileHidden =
+      (vs.dialogOriginRect.w > 1.0 && !vs.dialogOriginType.empty() &&
+       (vs.activeDialog != RightDialogKind::None || vs.dialogFrac > 0.01));
+  h = hashCombine(h, sourceTileHidden ? 1 : 0);
+  if (sourceTileHidden)
+    h = hashStr(h, vs.dialogOriginType);
   return h;
 }
 

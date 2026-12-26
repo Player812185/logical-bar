@@ -750,7 +750,12 @@ void SidebarRight::render(cairo_t *cr, int w, int h) {
   uint64_t ts = (lastTickMs_ > 0.0) ? static_cast<uint64_t>(lastTickMs_)
                                     : steadyNowMs();
   vs_.dialogAnimRunning = dialogAnim_.running();
-  bool logFrame = dialogAnim_.running() || dlgLogFramesLeft_ > 0;
+  static const bool kProfileDialog = []() {
+    const char *env = std::getenv("LBAR_PROFILE_DIALOG");
+    return env && env[0] && env[0] != '0';
+  }();
+  bool logFrame =
+      kProfileDialog && (dialogAnim_.running() || dlgLogFramesLeft_ > 0);
   double t0 = logFrame ? steadyNowMsF() : 0.0;
   renderSidebarRight(cr, svc_, w, h, vs_, ts);
   if (logFrame) {
