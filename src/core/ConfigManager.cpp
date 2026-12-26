@@ -59,6 +59,13 @@ void ConfigManager::reloadAll() {
 }
 
 void ConfigManager::setupWatches() {
+  if (inotifyFd_ >= 0) {
+    close(inotifyFd_);
+    inotifyFd_ = -1;
+    wdLogicalDir_ = -1;
+    wdSysConfigDir_ = -1;
+    wdColorsDir_ = -1;
+  }
   inotifyFd_ = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
   if (inotifyFd_ < 0)
     return;
@@ -85,16 +92,21 @@ void ConfigManager::setupWatches() {
 void ConfigManager::processInotifyEvents() {
   if (inotifyFd_ < 0)
     return;
-  char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+  alignas(struct inotify_event) char buf[4096];
   uint64_t now = steadyNowMs();
   while (true) {
     ssize_t len = read(inotifyFd_, buf, sizeof(buf));
     if (len <= 0)
       break;
-    for (char *ptr = buf; ptr < buf + len;) {
-      auto *ev = reinterpret_cast<struct inotify_event *>(ptr);
+    size_t ulen = static_cast<size_t>(len);
+    for (size_t off = 0; off + sizeof(struct inotify_event) <= ulen;) {
+      auto *ev = reinterpret_cast<struct inotify_event *>(buf + off);
+      size_t step = sizeof(struct inotify_event) + ev->len;
+      if (step > ulen - off)
+        break;
       if (ev->len > 0) {
-        std::string_view name(ev->name);
+        size_t maxName = ev->len;
+        std::string_view name(ev->name, strnlen(ev->name, maxName));
         if ((ev->wd == wdLogicalDir_ &&
              (name == "bar.json" || name == "system.json")) ||
             (ev->wd == wdSysConfigDir_ && name == "config.json")) {
@@ -108,7 +120,7 @@ void ConfigManager::processInotifyEvents() {
           themeRetryCount_ = 0;
         }
       }
-      ptr += sizeof(struct inotify_event) + ev->len;
+      off += step;
     }
   }
 }
@@ -795,9 +807,11 @@ void ConfigManager::setBarLayout(const BarLayoutConfig &layout) {
   });
 }
 
-void ConfigManager::setNightLight(bool automatic, int colorTemp) {
+void ConfigManager::setNightLight(bool automatic, int colorTemp, bool persist) {
   config_.nightLightAutomatic = automatic;
   config_.nightLightColorTemp = colorTemp;
+  if (!persist)
+    return;
   patchJsonFile([&](void *ptr) {
     auto &j = *static_cast<json *>(ptr);
     j["light"]["night"]["automatic"] = automatic;

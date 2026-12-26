@@ -134,9 +134,15 @@ uint64_t NetworkService::nextWakeupMs(uint64_t nowMs) const {
 
 void NetworkService::enableWifi(bool enable) {
   state_.wifiEnabled = enable;
-  ProcessRunner::spawnDetached(
-      {"nmcli", "radio", "wifi", enable ? "on" : "off"});
-  refresh();
+  auto alive = alive_;
+  runner_.spawnDetachedAsync(
+      {"nmcli", "radio", "wifi", enable ? "on" : "off"},
+      [this, alive](bool, std::string) {
+        if (*alive)
+          refresh();
+      });
+  if (onChanged)
+    onChanged();
 }
 
 void NetworkService::toggleWifi() { enableWifi(!state_.wifiEnabled); }

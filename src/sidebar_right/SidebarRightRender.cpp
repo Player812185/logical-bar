@@ -290,7 +290,13 @@ void drawSystemButtonRow(cairo_t *cr, const BarServices &svc, const Rect &area,
     Color fg = b.toggled ? ap.colors.colOnPrimary : ap.colors.colOnLayer1;
     ui::drawSymbol(cr, b.icon, 19.0, fg, br.x + br.w * 0.5, br.y + br.h * 0.5,
                    b.toggled ? 1.0 : 0.0);
-    pushHit(vs, b.kind, br, static_cast<int>(i), "", aid);
+    // Expand hit zone across vertical pill height and half inter-button gap
+    // without overlapping neighbors or changing visual button geometry.
+    double hitLeft = (i == 0) ? grpRect.x : (bx - gap * 0.5);
+    double hitRight = (i + 1 == btns.size()) ? (grpRect.x + grpRect.w)
+                                             : (bx + btnSz + gap * 0.5);
+    Rect hitRect{hitLeft, grpRect.y, hitRight - hitLeft, grpRect.h};
+    pushHit(vs, b.kind, hitRect, static_cast<int>(i), "", aid);
     bx += btnSz + gap;
   }
 }
@@ -440,9 +446,24 @@ double drawAndroidQuickPanel(cairo_t *cr, const BarServices &svc, double x,
   vs.androidPanelRect = {x, y, w, cardH};
   vs.androidDividerY = y + pad + usedH + 12.0;
   vs.activeSlotRects.clear();
-  vs.lastTileRects.clear();
-  vs.lastTileRadii.clear();
-  vs.lastTileColors.clear();
+  if (vs.lastTileRects.size() > activeList.size()) {
+    for (auto it = vs.lastTileRects.begin(); it != vs.lastTileRects.end();) {
+      bool stillActive = false;
+      for (const auto &e : activeList) {
+        if (e.type == it->first) {
+          stillActive = true;
+          break;
+        }
+      }
+      if (!stillActive) {
+        vs.lastTileRadii.erase(it->first);
+        vs.lastTileColors.erase(it->first);
+        it = vs.lastTileRects.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
 
   cairo_save(cr);
   lui::roundedRectPath(cr, x, y, w, cardH, ap.rounding.normal);
@@ -2188,6 +2209,8 @@ void drawActiveDialog(cairo_t *cr, const BarServices &svc, const Rect &card,
   if (kind == RightDialogKind::None || df <= 0.01)
     return;
 
+  size_t hitsBeforeDialog = vs.hits.size();
+
   // Animated scrim
   lui::drawRoundedRect(cr, card.x, card.y, card.w, card.h, 19.0,
                        ap.colors.colScrim.withAlpha(ap.colors.colScrim.a * df));
@@ -3249,6 +3272,8 @@ void drawActiveDialog(cairo_t *cr, const BarServices &svc, const Rect &card,
   lui::drawRoundedRect(cr, curRect.x, curRect.y, curRect.w, curRect.h, curR,
                        Color{0, 0, 0, 0},
                        ap.colors.colLayer0Border.withAlpha(t), 1.0);
+  if (vs.activeDialog == RightDialogKind::None)
+    vs.hits.resize(hitsBeforeDialog);
 }
 
 } // namespace

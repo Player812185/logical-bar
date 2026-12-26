@@ -14,16 +14,26 @@ public:
   SidebarRight(WaylandApp &wl, BarServices &svc);
   ~SidebarRight();
 
-  void setOutput(OutputInfo *out) { output_ = out; }
+  void setOutput(OutputInfo *out) {
+    if (output_ == out)
+      return;
+    output_ = out;
+    if (open_ && surface_.isCreated())
+      close();
+  }
   void open();
   void close();
   void toggle();
   void applyConfig();
   bool isOpen() const { return open_; }
 
-  void tick(uint64_t nowMs);
+  void tick(double nowMs);
   uint64_t nextWakeupMs(uint64_t nowMs) const;
   void requestRedraw();
+  void launchLogicalSettings(const std::string &appId = "logical-bar");
+  void simulatePointerButton(uint32_t btn, bool pressed, double x, double y) {
+    handleButton(btn, pressed, x, y);
+  }
 
   SidebarRightViewState &viewState() { return vs_; }
   std::function<void()> onStateChanged;
@@ -102,6 +112,9 @@ private:
 
   bool open_ = false;
   bool lastWifiCaretVisible_ = false;
+  bool nightLightSavePending_ = false;
+  double nightLightSaveAtMs_ = 0.0;
+  double lastTickMs_ = 0.0;
   double pointerX_ = 0.0;
   double pointerY_ = 0.0;
 };

@@ -3,9 +3,17 @@
 #include "wayland/WlrLayerShellProtocol.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
 #include <limits>
 #include <linux/input-event-codes.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <unistd.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 namespace lbar::sr {
@@ -13,6 +21,114 @@ namespace lbar::sr {
 namespace {
 constexpr int32_t kSidebarWidth = 460;
 constexpr double kCardInsetEdge = 8.0;
+
+std::string logicalSettingsSocketPath() {
+  const char *xdg = std::getenv("XDG_RUNTIME_DIR");
+  if (xdg && *xdg)
+    return std::string(xdg) + "/logical-settings.sock";
+  return "/tmp/logical-settings-" + std::to_string(getuid()) + ".sock";
+}
+
+std::string hyprlandSocketPath() {
+  const char *sig = std::getenv("HYPRLAND_INSTANCE_SIGNATURE");
+  if (!sig || !*sig)
+    return {};
+  const char *xdg = std::getenv("XDG_RUNTIME_DIR");
+  if (xdg && *xdg)
+    return std::string(xdg) + "/hypr/" + sig + "/.socket.sock";
+  return "/tmp/hypr/" + std::string(sig) + "/.socket.sock";
+}
+
+bool sendUnixCommand(const std::string &sockPath, const std::string &cmd,
+                     int &errnoOut) {
+  errnoOut = 0;
+  if (sockPath.empty()) {
+    errnoOut = ENOENT;
+    return false;
+  }
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) {
+    errnoOut = errno;
+    return false;
+  }
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  if (sockPath.size() >= sizeof(addr.sun_path)) {
+    close(fd);
+    errnoOut = ENAMETOOLONG;
+    return false;
+  }
+  std::strncpy(addr.sun_path, sockPath.c_str(), sizeof(addr.sun_path) - 1);
+
+  timeval tv{};
+  tv.tv_sec = 0;
+  tv.tv_usec = 250000;
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+  if (connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) < 0) {
+    errnoOut = errno;
+    close(fd);
+    return false;
+  }
+  std::string payload = cmd;
+  if (payload.empty() || payload.back() != '\n')
+    payload.push_back('\n');
+  size_t off = 0;
+  while (off < payload.size()) {
+    ssize_t w = write(fd, payload.data() + off, payload.size() - off);
+    if (w > 0) {
+      off += static_cast<size_t>(w);
+    } else if (w < 0 && errno == EINTR) {
+      continue;
+    } else {
+      errnoOut = errno;
+      close(fd);
+      return false;
+    }
+  }
+  close(fd);
+  return true;
+}
+
+bool sendHyprDispatch(const std::string &sockPath, const std::string &cmd) {
+  if (sockPath.empty())
+    return false;
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0)
+    return false;
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  if (sockPath.size() >= sizeof(addr.sun_path)) {
+    close(fd);
+    return false;
+  }
+  std::strncpy(addr.sun_path, sockPath.c_str(), sizeof(addr.sun_path) - 1);
+  timeval tv{};
+  tv.tv_sec = 0;
+  tv.tv_usec = 300000;
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  if (connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) < 0) {
+    close(fd);
+    return false;
+  }
+  std::string full = "dispatch " + cmd;
+  size_t off = 0;
+  while (off < full.size()) {
+    ssize_t w = write(fd, full.data() + off, full.size() - off);
+    if (w > 0)
+      off += static_cast<size_t>(w);
+    else if (w < 0 && errno == EINTR)
+      continue;
+    else
+      break;
+  }
+  char resp[128]{};
+  ssize_t n = read(fd, resp, sizeof(resp) - 1);
+  close(fd);
+  return n > 0 && std::strncmp(resp, "ok", 2) == 0;
+}
 } // namespace
 
 SidebarRight::SidebarRight(WaylandApp &wl, BarServices &svc)
@@ -131,7 +247,7 @@ void SidebarRight::close() {
   notifSwipeCandidate_ = false;
   vs_.notifSwipingGroup.clear();
   vs_.hoverAnims.clear();
-  uint64_t now = steadyNowMs();
+  double now = steadyNowMsF();
   centerOpacityAnim_.animateTo(1.0, motion::effectsDefault(), now);
   todoModalAnim_.animateTo(0.0, motion::spatialDefault(), now);
   dialogAnim_.animateTo(0.0, motion::spatialDefault(), now);
@@ -139,8 +255,56 @@ void SidebarRight::close() {
     wl_.removeDismissableSurface(surface_.surface());
   // Destroy immediately so Hyprland plays native slide right exit animation
   surface_.destroy();
+  if (nightLightSavePending_) {
+    nightLightSavePending_ = false;
+    svc_.cfg.setNightLight(svc_.cfg.config().nightLightAutomatic,
+                           svc_.cfg.config().nightLightColorTemp, true);
+  }
   if (onStateChanged)
     onStateChanged();
+}
+
+void SidebarRight::launchLogicalSettings(const std::string &appId) {
+  if (open_) {
+    close();
+    wl_.flush();
+  }
+  std::string settingsSock = logicalSettingsSocketPath();
+  std::string hyprSock = hyprlandSocketPath();
+  svc_.runner.runJob(
+      [appId, settingsSock = std::move(settingsSock),
+       hyprSock = std::move(hyprSock)]() {
+        int err = 0;
+        if (sendUnixCommand(settingsSock, "open", err)) {
+          int err2 = 0;
+          if (!appId.empty())
+            sendUnixCommand(settingsSock, "open app " + appId, err2);
+          if (!hyprSock.empty()) {
+            sendHyprDispatch(hyprSock,
+                             "focuswindow class:^(logical-settings)$");
+          }
+          return;
+        }
+        if (err == ECONNREFUSED) {
+          unlink(settingsSock.c_str());
+        }
+        std::vector<std::string> args = {"logical-settings"};
+        if (!appId.empty()) {
+          args.push_back("--app");
+          args.push_back(appId);
+        }
+        std::string spawnErr;
+        if (!ProcessRunner::spawnDetached(args, &spawnErr)) {
+          std::string execCmd = "exec logical-settings";
+          if (!appId.empty())
+            execCmd += " --app " + appId;
+          if (hyprSock.empty() || !sendHyprDispatch(hyprSock, execCmd)) {
+            std::cerr << "logical-bar: failed to open logical-settings"
+                      << (spawnErr.empty() ? "" : (": " + spawnErr)) << "\n";
+          }
+        }
+      },
+      {});
 }
 
 void SidebarRight::toggle() {
@@ -154,7 +318,7 @@ void SidebarRight::switchBottomTab(int nextTab) {
   nextTab = std::clamp(nextTab, 0, 2);
   if (nextTab == vs_.bottomTab)
     return;
-  uint64_t now = steadyNowMs();
+  double now = steadyNowMsF();
   int dir = (nextTab > vs_.bottomTab) ? 1 : -1;
   vs_.bottomTab = nextTab;
   vs_.showTodoAddDialog = false;
@@ -172,7 +336,7 @@ void SidebarRight::switchTodoTab(int nextTab) {
   nextTab = std::clamp(nextTab, 0, 1);
   if (nextTab == vs_.todoTab)
     return;
-  uint64_t now = steadyNowMs();
+  double now = steadyNowMsF();
   vs_.todoTab = nextTab;
   todoScrollAnim_.setImmediate(0.0);
   vs_.todoScrollY = 0.0;
@@ -185,16 +349,23 @@ void SidebarRight::switchTimerTab(int nextTab) {
   nextTab = std::clamp(nextTab, 0, 1);
   if (nextTab == vs_.timerTab)
     return;
-  uint64_t now = steadyNowMs();
+  double now = steadyNowMsF();
   vs_.timerTab = nextTab;
   timerTabIdx1_.animateTo(nextTab, motion::spatialFast(), now);
   timerTabIdx2_.animateTo(nextTab, motion::spatialDefault(), now);
   requestRedraw();
 }
 
-void SidebarRight::tick(uint64_t nowMs) {
+void SidebarRight::tick(double nowMs) {
   if (!surface_.isCreated())
     return;
+  lastTickMs_ = nowMs;
+
+  if (nightLightSavePending_ && nowMs >= nightLightSaveAtMs_) {
+    nightLightSavePending_ = false;
+    svc_.cfg.setNightLight(svc_.cfg.config().nightLightAutomatic,
+                           svc_.cfg.config().nightLightColorTemp, true);
+  }
 
   bool dirty = false;
 
@@ -328,7 +499,7 @@ void SidebarRight::tick(uint64_t nowMs) {
     dirty = true;
   }
   if (vs_.activeDialog == RightDialogKind::Wifi && vs_.wifiPassFocused) {
-    bool caretVis = ((nowMs / 530) % 2) == 0;
+    bool caretVis = ((static_cast<uint64_t>(nowMs) / 530) % 2) == 0;
     if (caretVis != lastWifiCaretVisible_) {
       lastWifiCaretVisible_ = caretVis;
       dirty = true;
@@ -549,11 +720,13 @@ uint64_t SidebarRight::nextWakeupMs(uint64_t nowMs) const {
        svc_.network.state().wifiEnabled &&
        (svc_.network.state().wifiScanning ||
         !svc_.network.state().connectingSsid.empty()));
-  if (anim)
+  if (anim || dlgIndeterminate)
     return surface_.isFramePending() ? 50 : 0;
-  if (dlgIndeterminate)
-    return surface_.isFramePending() ? 50 : 16;
   uint64_t nextCopy = std::numeric_limits<uint64_t>::max();
+  if (nightLightSavePending_) {
+    uint64_t at = static_cast<uint64_t>(std::max(0.0, nightLightSaveAtMs_));
+    nextCopy = std::min(nextCopy, (at <= nowMs) ? 0 : (at - nowMs));
+  }
   if (vs_.activeDialog == RightDialogKind::Wifi && vs_.wifiPassFocused) {
     nextCopy = std::min<uint64_t>(nextCopy, 530 - (nowMs % 530) + 2);
   }
@@ -570,7 +743,9 @@ void SidebarRight::requestRedraw() {
 }
 
 void SidebarRight::render(cairo_t *cr, int w, int h) {
-  renderSidebarRight(cr, svc_, w, h, vs_, steadyNowMs());
+  uint64_t ts = (lastTickMs_ > 0.0) ? static_cast<uint64_t>(lastTickMs_)
+                                    : steadyNowMs();
+  renderSidebarRight(cr, svc_, w, h, vs_, ts);
 }
 
 void SidebarRight::openDialog(RightDialogKind kind,
@@ -611,7 +786,7 @@ void SidebarRight::openDialog(RightDialogKind kind,
   }
 
   dialogAnim_.setImmediate(0.0);
-  dialogAnim_.animateTo(1.0, motion::spatialDefault(), steadyNowMs());
+  dialogAnim_.animateTo(1.0, motion::spatialDefault(), steadyNowMsF());
   if (kind == RightDialogKind::Wifi) {
     svc_.network.enableWifi(true);
     svc_.network.rescanWifi();
@@ -641,7 +816,7 @@ void SidebarRight::closeDialog() {
   vs_.wifiPassFocused = false;
   vs_.wifiForcePasswordEntry = false;
   svc_.network.clearError();
-  dialogAnim_.animateTo(0.0, motion::spatialDefault(), steadyNowMs());
+  dialogAnim_.animateTo(0.0, motion::spatialDefault(), steadyNowMsF());
   requestRedraw();
 }
 
@@ -673,7 +848,9 @@ void SidebarRight::updateDraggedSlider(double x) {
     } else if (h.kind == SrHitKind::DialogNlTempSlider) {
       int tempK = static_cast<int>(6500.0 - t * 5300.0);
       svc_.cfg.setNightLight(svc_.cfg.config().nightLightAutomatic,
-                             std::clamp(tempK, 1200, 6500));
+                             std::clamp(tempK, 1200, 6500), false);
+      nightLightSavePending_ = true;
+      nightLightSaveAtMs_ = steadyNowMsF() + 250.0;
       if (svc_.brightness.state().tempActive)
         svc_.brightness.setTemperature(std::clamp(tempK, 1200, 6500));
     } else if (h.kind == SrHitKind::DialogNlBrightSlider) {
@@ -785,14 +962,14 @@ void SidebarRight::toggleNotifGroup(const std::string &appName) {
   bool next = !vs_.notifGroupExpanded[appName];
   vs_.notifGroupExpanded[appName] = next;
   auto &anim = vs_.notifGroupExpandAnim[appName];
-  anim.animateTo(next ? 1.0 : 0.0, motion::spatialDefault(), steadyNowMs());
+  anim.animateTo(next ? 1.0 : 0.0, motion::spatialDefault(), steadyNowMsF());
   requestRedraw();
 }
 
 void SidebarRight::startDismissNotif(int id, bool left) {
   auto &anim = vs_.notifItemDismissX[id];
   anim.animateTo(left ? -380.0 : 380.0, motion::pixelSpatialDefault(),
-                 steadyNowMs());
+                 steadyNowMsF());
   if (std::find(pendingDismissIds_.begin(), pendingDismissIds_.end(), id) ==
       pendingDismissIds_.end()) {
     pendingDismissIds_.push_back(id);
@@ -803,7 +980,7 @@ void SidebarRight::startDismissNotif(int id, bool left) {
 void SidebarRight::startDismissGroup(const std::string &appName, bool left) {
   auto &anim = vs_.notifGroupSwipeX[appName];
   anim.animateTo(left ? -420.0 : 420.0, motion::pixelSpatialDefault(),
-                 steadyNowMs());
+                 steadyNowMsF());
   if (std::find(pendingDismissGroups_.begin(), pendingDismissGroups_.end(),
                 appName) == pendingDismissGroups_.end()) {
     pendingDismissGroups_.push_back(appName);
@@ -816,12 +993,12 @@ void SidebarRight::startClearAllNotifications() {
     return;
   clearingAll_ = true;
   clearCascadeAnim_.animateFromTo(0.0, 1.0, motion::spatialDefault(),
-                                  steadyNowMs());
+                                  steadyNowMsF());
   requestRedraw();
 }
 
 void SidebarRight::handleMotion(double x, double y) {
-  uint64_t now = steadyNowMs();
+  double now = steadyNowMsF();
   pointerX_ = x;
   pointerY_ = y;
   if (vs_.draggingSlider) {
@@ -880,26 +1057,32 @@ void SidebarRight::handleMotion(double x, double y) {
 }
 
 void SidebarRight::handleLeave() {
-  uint64_t now = steadyNowMs();
+  double now = steadyNowMsF();
   vs_.hoverAnims.onPointerLeave(now);
   requestRedraw();
 }
 
 void SidebarRight::handleButton(uint32_t btn, bool pressed, double x,
                                 double y) {
-  uint64_t now = steadyNowMs();
+  double nowF = steadyNowMsF();
+  uint64_t now = static_cast<uint64_t>(nowF);
   pointerX_ = x;
   pointerY_ = y;
   auto hit = hitTestSidebarRight(vs_, x, y);
 
   if (!pressed) {
-    vs_.hoverAnims.setPressed(0, false, now);
-    dndBounceAnim_.animateTo(0.0, motion::spatialFast(), now);
-    clearBounceAnim_.animateTo(0.0, motion::spatialFast(), now);
+    vs_.hoverAnims.setPressed(0, false, nowF);
+    dndBounceAnim_.animateTo(0.0, motion::spatialFast(), nowF);
+    clearBounceAnim_.animateTo(0.0, motion::spatialFast(), nowF);
     for (auto &[k, ta] : vs_.toggleAnims)
-      ta.bounceT.animateTo(0.0, motion::spatialFast(), now);
+      ta.bounceT.animateTo(0.0, motion::spatialFast(), nowF);
     if (vs_.draggingSlider) {
       vs_.draggingSlider = false;
+      if (nightLightSavePending_) {
+        nightLightSavePending_ = false;
+        svc_.cfg.setNightLight(svc_.cfg.config().nightLightAutomatic,
+                               svc_.cfg.config().nightLightColorTemp, true);
+      }
     }
     if (vs_.editDragging) {
       commitEditDrag();
@@ -936,15 +1119,17 @@ void SidebarRight::handleButton(uint32_t btn, bool pressed, double x,
   }
 
   if (hit.animId != 0)
-    vs_.hoverAnims.setPressed(hit.animId, true, now);
+    vs_.hoverAnims.setPressed(hit.animId, true, nowF);
 
-  // Collapse expanded bottom widget when clicking outside it (matches QML)
+  // Collapse expanded bottom widget when clicking outside it; still deliver
+  // clicks aimed at real controls (SysSettings, Quick Tiles, sliders, etc.).
   if (vs_.bottomExpanded && !vs_.bottomCollapsed &&
       vs_.activeDialog == RightDialogKind::None &&
       !vs_.bottomCardRect.contains(x, y)) {
     vs_.bottomExpanded = false;
     requestRedraw();
-    return;
+    if (hit.kind == SrHitKind::None || hit.kind == SrHitKind::Card)
+      return;
   }
 
   bool isLeft = (btn == BTN_LEFT);
@@ -965,14 +1150,13 @@ void SidebarRight::handleButton(uint32_t btn, bool pressed, double x,
         svc_.cfg.onConfigChanged();
       if (svc_.cfg.onThemeChanged)
         svc_.cfg.onThemeChanged();
-      svc_.runner.spawnDetached({"hyprctl", "reload"});
+      svc_.runner.spawnDetachedAsync({"hyprctl", "reload"});
       requestRedraw();
     }
     break;
   case SrHitKind::SysSettings:
     if (isLeft) {
-      close();
-      svc_.runner.spawnDetached({"logical-settings", "--app", "logical-bar"});
+      launchLogicalSettings("logical-bar");
     }
     break;
   case SrHitKind::SysPower:
@@ -999,14 +1183,14 @@ void SidebarRight::handleButton(uint32_t btn, bool pressed, double x,
   case SrHitKind::ToggleIcon:
     if (isLeft) {
       vs_.toggleAnims[hit.strData].bounceT.animateTo(
-          1.0, motion::spatialFast(), now);
+          1.0, motion::spatialFast(), nowF);
       svc_.quickToggles.triggerMain(hit.strData, svc_);
       requestRedraw();
     }
     break;
   case SrHitKind::ToggleTile:
     vs_.toggleAnims[hit.strData].bounceT.animateTo(
-        1.0, motion::spatialFast(), now);
+        1.0, motion::spatialFast(), nowF);
     if (vs_.editMode && svc_.cfg.config().quickTogglesStyle == "android") {
       if (isLeft) {
         editDragCandidate_ = true;
@@ -1205,12 +1389,13 @@ void SidebarRight::handleButton(uint32_t btn, bool pressed, double x,
   case SrHitKind::DialogDetails:
     if (isLeft) {
       if (vs_.activeDialog == RightDialogKind::Wifi)
-        svc_.runner.spawnDetached({"bash", "-c", svc_.cfg.config().appNetwork});
+        svc_.runner.spawnDetachedAsync(
+            {"bash", "-c", svc_.cfg.config().appNetwork});
       else if (vs_.activeDialog == RightDialogKind::Bluetooth)
-        svc_.runner.spawnDetached(
+        svc_.runner.spawnDetachedAsync(
             {"bash", "-c", svc_.cfg.config().appBluetooth});
       else if (vs_.activeDialog == RightDialogKind::KdeConnect)
-        svc_.runner.spawnDetached({"kdeconnect-app"});
+        svc_.runner.spawnDetachedAsync({"kdeconnect-app"});
       close();
     }
     break;

@@ -163,18 +163,33 @@ cairo_surface_t *IconTheme::loadRawSurface(const std::string &filePath,
     RsvgHandle *handle = rsvg_handle_new_from_file(filePath.c_str(), &err);
     if (err) {
       g_error_free(err);
+      if (handle)
+        g_object_unref(handle);
       return nullptr;
     }
     if (!handle)
       return nullptr;
     cairo_surface_t *surf =
         cairo_image_surface_create(CAIRO_FORMAT_ARGB32, targetSize, targetSize);
+    if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+      if (surf)
+        cairo_surface_destroy(surf);
+      g_object_unref(handle);
+      return nullptr;
+    }
     cairo_t *cr = cairo_create(surf);
     RsvgRectangle vp{0.0, 0.0, static_cast<double>(targetSize),
                      static_cast<double>(targetSize)};
-    rsvg_handle_render_document(handle, cr, &vp, nullptr);
+    GError *renderErr = nullptr;
+    bool ok = rsvg_handle_render_document(handle, cr, &vp, &renderErr) != FALSE;
+    if (renderErr)
+      g_error_free(renderErr);
     cairo_destroy(cr);
     g_object_unref(handle);
+    if (!ok) {
+      cairo_surface_destroy(surf);
+      return nullptr;
+    }
     return surf;
   }
 
@@ -183,6 +198,8 @@ cairo_surface_t *IconTheme::loadRawSurface(const std::string &filePath,
       filePath.c_str(), targetSize, targetSize, TRUE, &err);
   if (err) {
     g_error_free(err);
+    if (pb)
+      g_object_unref(pb);
     return nullptr;
   }
   if (!pb)
@@ -193,9 +210,19 @@ cairo_surface_t *IconTheme::loadRawSurface(const std::string &filePath,
   int nc = gdk_pixbuf_get_n_channels(pb);
   int rs = gdk_pixbuf_get_rowstride(pb);
   const guchar *src = gdk_pixbuf_get_pixels(pb);
+  if (pw <= 0 || ph <= 0 || nc < 3 || !src) {
+    g_object_unref(pb);
+    return nullptr;
+  }
 
   cairo_surface_t *surf =
       cairo_image_surface_create(CAIRO_FORMAT_ARGB32, targetSize, targetSize);
+  if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+    if (surf)
+      cairo_surface_destroy(surf);
+    g_object_unref(pb);
+    return nullptr;
+  }
   unsigned char *dstBase = cairo_image_surface_get_data(surf);
   int dstStride = cairo_image_surface_get_stride(surf);
   int ox = (targetSize - pw) / 2;
@@ -243,10 +270,10 @@ cairo_surface_t *IconTheme::getTintedSymbolicAsset(const std::string &name,
                                                    const Color &color) {
   char colorBuf[16];
   std::snprintf(colorBuf, sizeof(colorBuf), "%02x%02x%02x%02x",
-                static_cast<int>(color.r * 255),
-                static_cast<int>(color.g * 255),
-                static_cast<int>(color.b * 255),
-                static_cast<int>(color.a * 255));
+                std::clamp(static_cast<int>(std::round(color.r * 255.0)), 0, 255),
+                std::clamp(static_cast<int>(std::round(color.g * 255.0)), 0, 255),
+                std::clamp(static_cast<int>(std::round(color.b * 255.0)), 0, 255),
+                std::clamp(static_cast<int>(std::round(color.a * 255.0)), 0, 255));
   std::string key = "sym|" + name + "|" + std::to_string(pixelSize) + "|" +
                     colorBuf;
   auto it = surfaceCache_.find(key);
@@ -340,10 +367,11 @@ cairo_surface_t *IconTheme::getWorkspaceIconSurface(
     const std::string &nameOrPath, int pixelSize, const Color &tintColor,
     double colorization) {
   char colorBuf[16];
-  std::snprintf(colorBuf, sizeof(colorBuf), "%02x%02x%02x",
-                static_cast<int>(tintColor.r * 255),
-                static_cast<int>(tintColor.g * 255),
-                static_cast<int>(tintColor.b * 255));
+  std::snprintf(
+      colorBuf, sizeof(colorBuf), "%02x%02x%02x",
+      std::clamp(static_cast<int>(std::round(tintColor.r * 255.0)), 0, 255),
+      std::clamp(static_cast<int>(std::round(tintColor.g * 255.0)), 0, 255),
+      std::clamp(static_cast<int>(std::round(tintColor.b * 255.0)), 0, 255));
   std::string key = "ws|" + nameOrPath + "|" + std::to_string(pixelSize) + "|" +
                     colorBuf + "|" +
                     std::to_string(static_cast<int>(colorization * 100));

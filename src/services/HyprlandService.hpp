@@ -1,10 +1,13 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace lbar {
+
+class ProcessRunner;
 
 struct HyprClientInfo {
   std::string address;
@@ -55,13 +58,15 @@ struct HyprXkbState {
 
 class HyprlandService {
 public:
-  HyprlandService();
+  explicit HyprlandService(ProcessRunner *runner = nullptr);
   ~HyprlandService();
 
   bool init();
   int eventFd() const { return eventSockFd_; }
   void processEvents();
   void refreshAll();
+  void refreshAllAsync();
+  void dispatchAsync(const std::string &cmd) const;
 
   const std::vector<HyprClientInfo> &clients() const { return clients_; }
   const std::vector<HyprWorkspaceInfo> &workspaces() const {
@@ -108,6 +113,10 @@ private:
   std::string eventBuf_;
   bool needsLayoutRefresh_ = false;
   std::string mainKeyboardName_;
+  ProcessRunner *runner_ = nullptr;
+  bool refreshInFlight_ = false;
+  bool refreshPending_ = false;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 
   std::vector<HyprClientInfo> clients_;
   std::vector<HyprWorkspaceInfo> workspaces_;

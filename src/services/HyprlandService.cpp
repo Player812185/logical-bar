@@ -1,5 +1,6 @@
 #include "services/HyprlandService.hpp"
 #include "core/Types.hpp"
+#include "services/ProcessRunner.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -29,56 +30,10 @@ std::string escapeLuaString(const std::string &s) {
   }
   return out;
 }
-} // namespace
 
-HyprlandService::HyprlandService() = default;
-
-HyprlandService::~HyprlandService() {
-  if (eventSockFd_ >= 0) {
-    close(eventSockFd_);
-    eventSockFd_ = -1;
-  }
-}
-
-bool HyprlandService::init() {
-  const char *sig = std::getenv("HYPRLAND_INSTANCE_SIGNATURE");
-  const char *runtime = std::getenv("XDG_RUNTIME_DIR");
-  if (!sig || !*sig || !runtime || !*runtime)
-    return false;
-
-  std::string base = std::string(runtime) + "/hypr/" + sig;
-  sock1Path_ = base + "/.socket.sock";
-  sock2Path_ = base + "/.socket2.sock";
-
-  connectEventSocket();
-  refreshAll();
-  refreshXkbLayouts();
-  return true;
-}
-
-bool HyprlandService::connectEventSocket() {
-  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-  if (fd < 0)
-    return false;
-
-  sockaddr_un addr{};
-  addr.sun_family = AF_UNIX;
-  if (sock2Path_.size() >= sizeof(addr.sun_path)) {
-    close(fd);
-    return false;
-  }
-  std::strncpy(addr.sun_path, sock2Path_.c_str(), sizeof(addr.sun_path) - 1);
-
-  if (connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) < 0) {
-    close(fd);
-    return false;
-  }
-  eventSockFd_ = fd;
-  return true;
-}
-
-std::string HyprlandService::sendCommand(const std::string &cmd) const {
-  if (sock1Path_.empty())
+std::string sendHyprCommandPath(const std::string &sockPath,
+                                const std::string &cmd) {
+  if (sockPath.empty())
     return "";
   int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
   if (fd < 0)
@@ -86,11 +41,11 @@ std::string HyprlandService::sendCommand(const std::string &cmd) const {
 
   sockaddr_un addr{};
   addr.sun_family = AF_UNIX;
-  if (sock1Path_.size() >= sizeof(addr.sun_path)) {
+  if (sockPath.size() >= sizeof(addr.sun_path)) {
     close(fd);
     return "";
   }
-  std::strncpy(addr.sun_path, sock1Path_.c_str(), sizeof(addr.sun_path) - 1);
+  std::strncpy(addr.sun_path, sockPath.c_str(), sizeof(addr.sun_path) - 1);
 
   timeval tv{};
   tv.tv_sec = 0;
@@ -126,6 +81,196 @@ std::string HyprlandService::sendCommand(const std::string &cmd) const {
   }
   close(fd);
   return resp;
+}
+
+struct ParsedHyprState {
+  bool hasMonitors = false;
+  std::vector<HyprMonitorInfo> monitors;
+  bool hasWorkspaces = false;
+  std::vector<HyprWorkspaceInfo> workspaces;
+  bool hasClients = false;
+  std::vector<HyprClientInfo> clients;
+  bool hasActiveWin = false;
+  HyprActiveWindow activeWindow{};
+};
+
+ParsedHyprState fetchHyprStateFromSocket(const std::string &sockPath) {
+  ParsedHyprState out;
+  std::string monitorsJson = sendHyprCommandPath(sockPath, "j/monitors");
+  std::string workspacesJson = sendHyprCommandPath(sockPath, "j/workspaces");
+  std::string clientsJson = sendHyprCommandPath(sockPath, "j/clients");
+  std::string activeWinJson = sendHyprCommandPath(sockPath, "j/activewindow");
+
+  if (!monitorsJson.empty()) {
+    try {
+      json jm = json::parse(monitorsJson);
+      if (jm.is_array()) {
+        out.hasMonitors = true;
+        for (const auto &it : jm) {
+          HyprMonitorInfo m;
+          m.id = it.value("id", 0);
+          m.name = it.value("name", "");
+          m.x = it.value("x", 0);
+          m.y = it.value("y", 0);
+          m.width = it.value("width", 1920);
+          m.height = it.value("height", 1080);
+          m.scale = it.value("scale", 1.0);
+          if (it.contains("activeWorkspace") &&
+              it["activeWorkspace"].is_object()) {
+            m.activeWorkspaceId = it["activeWorkspace"].value("id", 1);
+          }
+          if (it.contains("specialWorkspace") &&
+              it["specialWorkspace"].is_object()) {
+            int spId = it["specialWorkspace"].value("id", 0);
+            std::string sn = it["specialWorkspace"].value("name", "");
+            if (sn.rfind("special:", 0) == 0)
+              sn = sn.substr(8);
+            if (sn.empty() && spId != 0)
+              sn = "special";
+            m.specialWorkspaceName = sn;
+          }
+          out.monitors.push_back(std::move(m));
+        }
+      }
+    } catch (...) {
+    }
+  }
+
+  if (!workspacesJson.empty()) {
+    try {
+      json jw = json::parse(workspacesJson);
+      if (jw.is_array()) {
+        out.hasWorkspaces = true;
+        for (const auto &it : jw) {
+          int id = it.value("id", -1);
+          if (id < 1 || id > 100)
+            continue;
+          HyprWorkspaceInfo w;
+          w.id = id;
+          w.name = it.value("name", std::to_string(id));
+          w.monitor = it.value("monitor", "");
+          w.monitorId = it.value("monitorID", -1);
+          w.windows = it.value("windows", 0);
+          w.hasFullscreen = it.value("hasfullscreen", false);
+          out.workspaces.push_back(std::move(w));
+        }
+      }
+    } catch (...) {
+    }
+  }
+
+  if (!clientsJson.empty()) {
+    try {
+      json jc = json::parse(clientsJson);
+      if (jc.is_array()) {
+        out.hasClients = true;
+        for (const auto &it : jc) {
+          HyprClientInfo c;
+          c.address = it.value("address", "");
+          c.className = it.value("class", "");
+          c.initialClass = it.value("initialClass", "");
+          c.title = it.value("title", "");
+          c.monitorId = it.value("monitor", -1);
+          c.fullscreen = it.value("fullscreen", 0);
+          c.pid = it.value("pid", -1);
+          if (it.contains("workspace") && it["workspace"].is_object()) {
+            c.workspaceId = it["workspace"].value("id", -1);
+          }
+          if (it.contains("size") && it["size"].is_array() &&
+              it["size"].size() >= 2) {
+            c.width = it["size"][0].get<int>();
+            c.height = it["size"][1].get<int>();
+          }
+          out.clients.push_back(std::move(c));
+        }
+      }
+    } catch (...) {
+    }
+  }
+
+  out.hasActiveWin = true;
+  if (!activeWinJson.empty()) {
+    try {
+      json ja = json::parse(activeWinJson);
+      if (ja.is_object() && ja.contains("address")) {
+        out.activeWindow.address = ja.value("address", "");
+        out.activeWindow.appId = ja.value("class", "");
+        out.activeWindow.title = ja.value("title", "");
+        out.activeWindow.activated = !out.activeWindow.address.empty() &&
+                                     out.activeWindow.address != "0x0";
+      }
+    } catch (...) {
+    }
+  }
+  return out;
+}
+} // namespace
+
+HyprlandService::HyprlandService(ProcessRunner *runner) : runner_(runner) {}
+
+HyprlandService::~HyprlandService() {
+  *alive_ = false;
+  if (eventSockFd_ >= 0) {
+    close(eventSockFd_);
+    eventSockFd_ = -1;
+  }
+}
+
+bool HyprlandService::init() {
+  const char *sig = std::getenv("HYPRLAND_INSTANCE_SIGNATURE");
+  const char *runtime = std::getenv("XDG_RUNTIME_DIR");
+  if (!sig || !*sig || !runtime || !*runtime)
+    return false;
+
+  std::string base = std::string(runtime) + "/hypr/" + sig;
+  sock1Path_ = base + "/.socket.sock";
+  sock2Path_ = base + "/.socket2.sock";
+
+  connectEventSocket();
+  refreshAll();
+  refreshXkbLayouts();
+  return true;
+}
+
+bool HyprlandService::connectEventSocket() {
+  if (eventSockFd_ >= 0) {
+    close(eventSockFd_);
+    eventSockFd_ = -1;
+  }
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  if (fd < 0)
+    return false;
+
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  if (sock2Path_.size() >= sizeof(addr.sun_path)) {
+    close(fd);
+    return false;
+  }
+  std::strncpy(addr.sun_path, sock2Path_.c_str(), sizeof(addr.sun_path) - 1);
+
+  if (connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) < 0) {
+    close(fd);
+    return false;
+  }
+  eventSockFd_ = fd;
+  return true;
+}
+
+std::string HyprlandService::sendCommand(const std::string &cmd) const {
+  return sendHyprCommandPath(sock1Path_, cmd);
+}
+
+void HyprlandService::dispatchAsync(const std::string &cmd) const {
+  if (runner_ && !sock1Path_.empty()) {
+    std::string sock = sock1Path_;
+    std::string full = "dispatch " + cmd;
+    runner_->runJob([sock = std::move(sock), full = std::move(full)]() {
+      sendHyprCommandPath(sock, full);
+    }, {});
+  } else {
+    sendCommand("dispatch " + cmd);
+  }
 }
 
 void HyprlandService::dispatchLuaOrClassic(
@@ -240,120 +385,66 @@ void HyprlandService::processEvents() {
   if (start > 0)
     eventBuf_.erase(0, start);
 
-  if (needRefresh)
-    refreshAll();
-  if ((needRefresh || xkbChanged) && onStateChanged)
+  if (needRefresh) {
+    if (runner_)
+      refreshAllAsync();
+    else
+      refreshAll();
+  }
+  if ((xkbChanged || (needRefresh && !runner_)) && onStateChanged)
     onStateChanged();
 }
 
+void HyprlandService::refreshAllAsync() {
+  if (!runner_ || sock1Path_.empty()) {
+    refreshAll();
+    if (onStateChanged)
+      onStateChanged();
+    return;
+  }
+  if (refreshInFlight_) {
+    refreshPending_ = true;
+    return;
+  }
+  refreshInFlight_ = true;
+  std::string sock = sock1Path_;
+  auto parsed = std::make_shared<ParsedHyprState>();
+  auto alive = alive_;
+  runner_->runJob(
+      [sock = std::move(sock), parsed]() {
+        *parsed = fetchHyprStateFromSocket(sock);
+      },
+      [this, alive, parsed]() {
+        if (!*alive)
+          return;
+        refreshInFlight_ = false;
+        if (parsed->hasMonitors)
+          monitors_ = std::move(parsed->monitors);
+        if (parsed->hasWorkspaces)
+          workspaces_ = std::move(parsed->workspaces);
+        if (parsed->hasClients)
+          clients_ = std::move(parsed->clients);
+        if (parsed->hasActiveWin)
+          activeWindow_ = std::move(parsed->activeWindow);
+        if (onStateChanged)
+          onStateChanged();
+        if (refreshPending_) {
+          refreshPending_ = false;
+          refreshAllAsync();
+        }
+      });
+}
+
 void HyprlandService::refreshAll() {
-  std::string monitorsJson = sendCommand("j/monitors");
-  std::string workspacesJson = sendCommand("j/workspaces");
-  std::string clientsJson = sendCommand("j/clients");
-  std::string activeWinJson = sendCommand("j/activewindow");
-
-  if (!monitorsJson.empty()) {
-    try {
-      json jm = json::parse(monitorsJson);
-      if (jm.is_array()) {
-        monitors_.clear();
-        for (const auto &it : jm) {
-          HyprMonitorInfo m;
-          m.id = it.value("id", 0);
-          m.name = it.value("name", "");
-          m.x = it.value("x", 0);
-          m.y = it.value("y", 0);
-          m.width = it.value("width", 1920);
-          m.height = it.value("height", 1080);
-          m.scale = it.value("scale", 1.0);
-          if (it.contains("activeWorkspace") &&
-              it["activeWorkspace"].is_object()) {
-            m.activeWorkspaceId = it["activeWorkspace"].value("id", 1);
-          }
-          if (it.contains("specialWorkspace") &&
-              it["specialWorkspace"].is_object()) {
-            int spId = it["specialWorkspace"].value("id", 0);
-            std::string sn = it["specialWorkspace"].value("name", "");
-            if (sn.rfind("special:", 0) == 0)
-              sn = sn.substr(8);
-            if (sn.empty() && spId != 0)
-              sn = "special";
-            m.specialWorkspaceName = sn;
-          }
-          monitors_.push_back(std::move(m));
-        }
-      }
-    } catch (...) {
-    }
-  }
-
-  if (!workspacesJson.empty()) {
-    try {
-      json jw = json::parse(workspacesJson);
-      if (jw.is_array()) {
-        workspaces_.clear();
-        for (const auto &it : jw) {
-          // Hyprland 0.57 special workspaces omit "id" field.
-          int id = it.value("id", -1);
-          if (id < 1 || id > 100)
-            continue;
-          HyprWorkspaceInfo w;
-          w.id = id;
-          w.name = it.value("name", std::to_string(id));
-          w.monitor = it.value("monitor", "");
-          w.monitorId = it.value("monitorID", -1);
-          w.windows = it.value("windows", 0);
-          w.hasFullscreen = it.value("hasfullscreen", false);
-          workspaces_.push_back(std::move(w));
-        }
-      }
-    } catch (...) {
-    }
-  }
-
-  if (!clientsJson.empty()) {
-    try {
-      json jc = json::parse(clientsJson);
-      if (jc.is_array()) {
-        clients_.clear();
-        for (const auto &it : jc) {
-          HyprClientInfo c;
-          c.address = it.value("address", "");
-          c.className = it.value("class", "");
-          c.initialClass = it.value("initialClass", "");
-          c.title = it.value("title", "");
-          c.monitorId = it.value("monitor", -1);
-          c.fullscreen = it.value("fullscreen", 0);
-          c.pid = it.value("pid", -1);
-          if (it.contains("workspace") && it["workspace"].is_object()) {
-            c.workspaceId = it["workspace"].value("id", -1);
-          }
-          if (it.contains("size") && it["size"].is_array() &&
-              it["size"].size() >= 2) {
-            c.width = it["size"][0].get<int>();
-            c.height = it["size"][1].get<int>();
-          }
-          clients_.push_back(std::move(c));
-        }
-      }
-    } catch (...) {
-    }
-  }
-
-  activeWindow_ = {};
-  if (!activeWinJson.empty()) {
-    try {
-      json ja = json::parse(activeWinJson);
-      if (ja.is_object() && ja.contains("address")) {
-        activeWindow_.address = ja.value("address", "");
-        activeWindow_.appId = ja.value("class", "");
-        activeWindow_.title = ja.value("title", "");
-        activeWindow_.activated = !activeWindow_.address.empty() &&
-                                  activeWindow_.address != "0x0";
-      }
-    } catch (...) {
-    }
-  }
+  ParsedHyprState parsed = fetchHyprStateFromSocket(sock1Path_);
+  if (parsed.hasMonitors)
+    monitors_ = std::move(parsed.monitors);
+  if (parsed.hasWorkspaces)
+    workspaces_ = std::move(parsed.workspaces);
+  if (parsed.hasClients)
+    clients_ = std::move(parsed.clients);
+  if (parsed.hasActiveWin)
+    activeWindow_ = std::move(parsed.activeWindow);
 
   if (xkb_.layoutCodes.empty()) {
     refreshXkbLayouts();

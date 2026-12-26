@@ -190,8 +190,64 @@ void BrightnessService::flushDdcWrite() {
     return;
   ddcWritePending_ = false;
   ddcWriteAtMs_ = 0;
-  ProcessRunner::spawnDetached({"ddcutil", "-b", state_.ddcBus, "setvcp", "10",
-                                std::to_string(std::max(1, ddcPendingRaw_))});
+  runner_.spawnDetachedAsync({"ddcutil", "-b", state_.ddcBus, "setvcp", "10",
+                              std::to_string(std::max(1, ddcPendingRaw_))});
+}
+
+void BrightnessService::flushBacklightWrite() {
+  if (backlightInFlight_ || !hasPendingBacklight_)
+    return;
+  hasPendingBacklight_ = false;
+  backlightInFlight_ = true;
+  std::string arg =
+      (pendingBacklightPct_ <= 0) ? "1"
+                                  : (std::to_string(pendingBacklightPct_) + "%");
+  auto alive = alive_;
+  runner_.runAsync({"brightnessctl", "--class", "backlight", "s", arg, "--quiet"},
+                   [this, alive](int, std::string) {
+                     if (!*alive)
+                       return;
+                     backlightInFlight_ = false;
+                     if (hasPendingBacklight_)
+                       flushBacklightWrite();
+                   });
+}
+
+void BrightnessService::flushGammaWrite() {
+  if (gammaInFlight_ || !hasPendingGamma_)
+    return;
+  hasPendingGamma_ = false;
+  gammaInFlight_ = true;
+  auto alive = alive_;
+  runner_.runAsync(
+      {"hyprctl", "hyprsunset", "gamma", std::to_string(pendingGamma_)},
+      [this, alive](int, std::string) {
+        if (!*alive)
+          return;
+        gammaInFlight_ = false;
+        if (hasPendingGamma_)
+          flushGammaWrite();
+      });
+}
+
+void BrightnessService::flushTempWrite() {
+  if (tempInFlight_ || !hasPendingTemp_)
+    return;
+  hasPendingTemp_ = false;
+  tempInFlight_ = true;
+  std::vector<std::string> cmd =
+      pendingTempEnable_
+          ? std::vector<std::string>{"hyprctl", "hyprsunset", "temperature",
+                                     std::to_string(pendingTempK_)}
+          : std::vector<std::string>{"hyprctl", "hyprsunset", "identity"};
+  auto alive = alive_;
+  runner_.runAsync(cmd, [this, alive](int, std::string) {
+    if (!*alive)
+      return;
+    tempInFlight_ = false;
+    if (hasPendingTemp_)
+      flushTempWrite();
+  });
 }
 
 void BrightnessService::refresh() {
@@ -292,10 +348,10 @@ void BrightnessService::setBrightness(double v) {
     ddcWritePending_ = true;
     ddcWriteAtMs_ = steadyNowMs() + 300;
   } else {
-    int pct = static_cast<int>(std::floor(state_.brightness * 100.0));
-    std::string arg = (pct <= 0) ? "1" : (std::to_string(pct) + "%");
-    ProcessRunner::spawnDetached(
-        {"brightnessctl", "--class", "backlight", "s", arg, "--quiet"});
+    pendingBacklightPct_ =
+        static_cast<int>(std::floor(state_.brightness * 100.0));
+    hasPendingBacklight_ = true;
+    flushBacklightWrite();
   }
   if (onChanged)
     onChanged();
@@ -306,8 +362,9 @@ void BrightnessService::setBrightness(double v) {
 void BrightnessService::setGamma(int g, bool emitOsd) {
   int clamped = std::clamp(g, 20, 100);
   state_.gamma = clamped;
-  ProcessRunner::spawnDetached(
-      {"hyprctl", "hyprsunset", "gamma", std::to_string(state_.gamma)});
+  pendingGamma_ = clamped;
+  hasPendingGamma_ = true;
+  flushGammaWrite();
   if (onChanged)
     onChanged();
   if (emitOsd && onGammaAdjusted)
@@ -317,12 +374,10 @@ void BrightnessService::setGamma(int g, bool emitOsd) {
 void BrightnessService::toggleTemperature(bool enable, int tempK) {
   state_.tempActive = enable;
   state_.colorTemp = std::clamp(tempK, 1200, 6500);
-  if (enable) {
-    ProcessRunner::spawnDetached({"hyprctl", "hyprsunset", "temperature",
-                                  std::to_string(state_.colorTemp)});
-  } else {
-    ProcessRunner::spawnDetached({"hyprctl", "hyprsunset", "identity"});
-  }
+  pendingTempEnable_ = enable;
+  pendingTempK_ = state_.colorTemp;
+  hasPendingTemp_ = true;
+  flushTempWrite();
   if (onChanged)
     onChanged();
 }
@@ -330,8 +385,10 @@ void BrightnessService::toggleTemperature(bool enable, int tempK) {
 void BrightnessService::setTemperature(int tempK) {
   state_.colorTemp = std::clamp(tempK, 1200, 6500);
   if (state_.tempActive) {
-    ProcessRunner::spawnDetached({"hyprctl", "hyprsunset", "temperature",
-                                  std::to_string(state_.colorTemp)});
+    pendingTempEnable_ = true;
+    pendingTempK_ = state_.colorTemp;
+    hasPendingTemp_ = true;
+    flushTempWrite();
   }
   if (onChanged)
     onChanged();

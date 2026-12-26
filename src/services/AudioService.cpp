@@ -208,12 +208,65 @@ void AudioService::decrementVolume() {
   setSinkVolume(std::max(0.0, state_.sinkVolume - step));
 }
 
+void AudioService::flushSinkVolume() {
+  if (sinkVolInFlight_ || !hasPendingSinkVol_)
+    return;
+  hasPendingSinkVol_ = false;
+  sinkVolInFlight_ = true;
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%.2f", pendingSinkVol_);
+  auto alive = alive_;
+  runner_.runAsync({"wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", buf},
+                   [this, alive](int, std::string) {
+                     if (!*alive)
+                       return;
+                     sinkVolInFlight_ = false;
+                     if (hasPendingSinkVol_)
+                       flushSinkVolume();
+                   });
+}
+
+void AudioService::flushSourceVolume() {
+  if (sourceVolInFlight_ || !hasPendingSourceVol_)
+    return;
+  hasPendingSourceVol_ = false;
+  sourceVolInFlight_ = true;
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%.2f", pendingSourceVol_);
+  auto alive = alive_;
+  runner_.runAsync({"wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", buf},
+                   [this, alive](int, std::string) {
+                     if (!*alive)
+                       return;
+                     sourceVolInFlight_ = false;
+                     if (hasPendingSourceVol_)
+                       flushSourceVolume();
+                   });
+}
+
+void AudioService::flushNodeVolume(int id) {
+  if (nodeVolInFlight_ || !hasPendingNodeVol_)
+    return;
+  hasPendingNodeVol_ = false;
+  nodeVolInFlight_ = true;
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%.2f", pendingNodeVol_);
+  auto alive = alive_;
+  runner_.runAsync({"wpctl", "set-volume", std::to_string(id), buf},
+                   [this, alive](int, std::string) {
+                     if (!*alive)
+                       return;
+                     nodeVolInFlight_ = false;
+                     if (hasPendingNodeVol_)
+                       flushNodeVolume(pendingNodeId_);
+                   });
+}
+
 void AudioService::setSinkVolume(double v) {
   state_.sinkVolume = std::clamp(v, 0.0, 1.0);
-  char buf[32];
-  std::snprintf(buf, sizeof(buf), "%.2f", state_.sinkVolume);
-  ProcessRunner::spawnDetached(
-      {"wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", buf});
+  pendingSinkVol_ = state_.sinkVolume;
+  hasPendingSinkVol_ = true;
+  flushSinkVolume();
   if (onChanged)
     onChanged();
   if (onVolumeAdjusted)
@@ -222,17 +275,16 @@ void AudioService::setSinkVolume(double v) {
 
 void AudioService::setSourceVolume(double v) {
   state_.sourceVolume = std::clamp(v, 0.0, 1.0);
-  char buf[32];
-  std::snprintf(buf, sizeof(buf), "%.2f", state_.sourceVolume);
-  ProcessRunner::spawnDetached(
-      {"wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", buf});
+  pendingSourceVol_ = state_.sourceVolume;
+  hasPendingSourceVol_ = true;
+  flushSourceVolume();
   if (onChanged)
     onChanged();
 }
 
 void AudioService::toggleSinkMute() {
   state_.sinkMuted = !state_.sinkMuted;
-  ProcessRunner::spawnDetached(
+  runner_.spawnDetachedAsync(
       {"wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"});
   if (onChanged)
     onChanged();
@@ -242,30 +294,46 @@ void AudioService::toggleSinkMute() {
 
 void AudioService::toggleSourceMute() {
   state_.sourceMuted = !state_.sourceMuted;
-  ProcessRunner::spawnDetached(
+  runner_.spawnDetachedAsync(
       {"wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"});
   if (onChanged)
     onChanged();
 }
 
 void AudioService::setDefaultSink(int id) {
-  ProcessRunner::spawnDetached({"wpctl", "set-default", std::to_string(id)});
-  refresh();
+  auto alive = alive_;
+  runner_.runAsync({"wpctl", "set-default", std::to_string(id)},
+                   [this, alive](int, std::string) {
+                     if (*alive)
+                       refresh();
+                   });
 }
 
 void AudioService::setDefaultSource(int id) {
-  ProcessRunner::spawnDetached({"wpctl", "set-default", std::to_string(id)});
-  refresh();
+  auto alive = alive_;
+  runner_.runAsync({"wpctl", "set-default", std::to_string(id)},
+                   [this, alive](int, std::string) {
+                     if (*alive)
+                       refresh();
+                   });
 }
 
 void AudioService::setNodeVolume(int id, double v) {
-  char buf[32];
-  std::snprintf(buf, sizeof(buf), "%.2f", std::clamp(v, 0.0, 1.5));
-  ProcessRunner::spawnDetached({"wpctl", "set-volume", std::to_string(id), buf});
+  double clamped = std::clamp(v, 0.0, 1.5);
+  for (auto &s : state_.sinkStreams) {
+    if (s.id == id) {
+      s.volume = clamped;
+      break;
+    }
+  }
+  pendingNodeId_ = id;
+  pendingNodeVol_ = clamped;
+  hasPendingNodeVol_ = true;
+  flushNodeVolume(id);
 }
 
 void AudioService::toggleNodeMute(int id) {
-  ProcessRunner::spawnDetached(
+  runner_.spawnDetachedAsync(
       {"wpctl", "set-mute", std::to_string(id), "toggle"});
 }
 

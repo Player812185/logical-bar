@@ -190,7 +190,7 @@ public:
                     const std::vector<std::string> &order);
   void setAndroidToggles(const std::vector<QuickToggleEntry> &toggles);
   void setBarLayout(const BarLayoutConfig &layout);
-  void setNightLight(bool automatic, int colorTemp);
+  void setNightLight(bool automatic, int colorTemp, bool persist = true);
   void setAntiFlashbang(bool enable);
   void setTranslatorLanguages(const std::string &source,
                               const std::string &target);

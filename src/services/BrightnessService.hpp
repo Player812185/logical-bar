@@ -50,6 +50,9 @@ private:
   void readSysfsBrightness(bool allowOsd);
   void refreshDdcBrightness(bool allowOsd);
   void flushDdcWrite();
+  void flushBacklightWrite();
+  void flushGammaWrite();
+  void flushTempWrite();
 
   ProcessRunner &runner_;
   BrightnessState state_{};
@@ -62,6 +65,16 @@ private:
   int ddcPendingRaw_ = 0;
   bool ddcDetectRunning_ = false;
   bool ddcReadRunning_ = false;
+  bool backlightInFlight_ = false;
+  bool hasPendingBacklight_ = false;
+  int pendingBacklightPct_ = 0;
+  bool gammaInFlight_ = false;
+  bool hasPendingGamma_ = false;
+  int pendingGamma_ = 100;
+  bool tempInFlight_ = false;
+  bool hasPendingTemp_ = false;
+  bool pendingTempEnable_ = false;
+  int pendingTempK_ = 5000;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 

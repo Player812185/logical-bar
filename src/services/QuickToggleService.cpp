@@ -187,21 +187,25 @@ void QuickToggleService::setupWatches() {
 void QuickToggleService::processInotifyEvents() {
   if (inotifyFd_ < 0)
     return;
-  char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+  alignas(struct inotify_event) char buf[4096];
   bool sawJson = false;
   while (true) {
     ssize_t len = read(inotifyFd_, buf, sizeof(buf));
     if (len <= 0)
       break;
-    for (char *ptr = buf; ptr < buf + len;) {
-      auto *ev = reinterpret_cast<struct inotify_event *>(ptr);
+    size_t ulen = static_cast<size_t>(len);
+    for (size_t off = 0; off + sizeof(struct inotify_event) <= ulen;) {
+      auto *ev = reinterpret_cast<struct inotify_event *>(buf + off);
+      size_t step = sizeof(struct inotify_event) + ev->len;
+      if (step > ulen - off)
+        break;
       if (ev->len > 0) {
-        std::string_view name(ev->name);
+        std::string_view name(ev->name, strnlen(ev->name, ev->len));
         if (name.size() >= 5 && name.substr(name.size() - 5) == ".json") {
           sawJson = true;
         }
       }
-      ptr += sizeof(struct inotify_event) + ev->len;
+      off += step;
     }
   }
   if (sawJson) {
@@ -677,10 +681,10 @@ void QuickToggleService::triggerMain(const std::string &type,
     notify();
   } else if (type == "easyEffects") {
     if (extra_.easyEffectsActive) {
-      runner_.spawnDetached({"pkill", "-x", "easyeffects"});
+      runner_.spawnDetachedAsync({"pkill", "-x", "easyeffects"});
       extra_.easyEffectsActive = false;
     } else {
-      runner_.spawnDetached({"easyeffects", "--gapplication-service"});
+      runner_.spawnDetachedAsync({"easyeffects", "--gapplication-service"});
       extra_.easyEffectsActive = true;
     }
     notify();
@@ -694,34 +698,34 @@ void QuickToggleService::triggerMain(const std::string &type,
     if (svc.cfg.onThemeChanged)
       svc.cfg.onThemeChanged();
     notify();
-    runner_.spawnDetached(
+    runner_.spawnDetachedAsync(
         {configDir() + "/quickshell/ii/scripts/colors/switchwall.sh",
          "--mode", nextDark ? "dark" : "light", "--noswitch"});
   } else if (type == "cloudflareWarp") {
     const char *sub = extra_.cloudflareWarpActive ? "disconnect" : "connect";
-    runner_.spawnDetached({"warp-cli", sub});
+    runner_.spawnDetachedAsync({"warp-cli", sub});
     extra_.cloudflareWarpActive = !extra_.cloudflareWarpActive;
     notify();
   } else if (type == "gameMode") {
     extra_.gameMode = !extra_.gameMode;
     if (extra_.gameMode) {
-      runner_.spawnDetached(
+      runner_.spawnDetachedAsync(
           {"bash", "-c",
            "hyprctl --batch 'keyword animations:enabled 0; keyword "
            "decoration:shadow:enabled 0; keyword decoration:blur:enabled 0'"});
     } else {
-      runner_.spawnDetached({"hyprctl", "reload"});
+      runner_.spawnDetachedAsync({"hyprctl", "reload"});
     }
     notify();
   } else if (type == "screenSnip") {
     if (onRequestCloseSidebar)
       onRequestCloseSidebar();
-    runner_.spawnDetached({"bash", "-c",
+    runner_.spawnDetachedAsync({"bash", "-c",
                          "sleep 0.15; hyprshot -m region || grim -g \"$(slurp)\" - | wl-copy"});
   } else if (type == "colorPicker") {
     if (onRequestCloseSidebar)
       onRequestCloseSidebar();
-    runner_.spawnDetached({"bash", "-c", "sleep 0.15; hyprpicker -a"});
+    runner_.spawnDetachedAsync({"bash", "-c", "sleep 0.15; hyprpicker -a"});
   } else if (type == "onScreenKeyboard") {
     svc.state.oskOpen = !svc.state.oskOpen;
     notify();
@@ -733,7 +737,7 @@ void QuickToggleService::triggerMain(const std::string &type,
     svc.notifications.setSilent(!svc.notifications.silent());
   } else if (type == "powerProfile") {
     std::string p = svc.state.cyclePowerProfile();
-    runner_.spawnDetached({"powerprofilesctl", "set", p});
+    runner_.spawnDetachedAsync({"powerprofilesctl", "set", p});
     notify();
   } else if (type == "musicRecognition") {
     extra_.musicRecognitionActive = !extra_.musicRecognitionActive;
