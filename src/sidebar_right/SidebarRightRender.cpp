@@ -2260,9 +2260,11 @@ void drawActiveDialog(cairo_t *cr, const BarServices &svc, const Rect &card,
     cairo_translate(cr, -(dlg.x + dlg.w * 0.5), -(dlg.y + dlg.h * 0.5));
   }
 
+  double tShadow0 = steadyNowMsF();
   lui::drawSoftShadow(cr, curRect.x, curRect.y, curRect.w, curRect.h, curR,
                       ap.colors.colShadow.withAlpha(ap.colors.colShadow.a * t),
                       14.0, 4.0);
+  vs.dlgShadowMs = steadyNowMsF() - tShadow0;
   lui::roundedRectPath(cr, curRect.x, curRect.y, curRect.w, curRect.h, curR);
   lui::setColor(cr, curBg);
   cairo_fill_preserve(cr);
@@ -2315,8 +2317,11 @@ void drawActiveDialog(cairo_t *cr, const BarServices &svc, const Rect &card,
     cairo_scale(cr, sc, sc);
     cairo_translate(cr, -(dlg.x + dlg.w * 0.5), -(dlg.y + dlg.h * 0.5));
   }
+  double tPush0 = steadyNowMsF();
   if (contentAlpha < 0.999)
     cairo_push_group(cr);
+  double tContent0 = steadyNowMsF();
+  vs.dlgPushGroupMs = tContent0 - tPush0;
 
   bool isNetOrBt =
       (kind == RightDialogKind::Wifi || kind == RightDialogKind::Bluetooth);
@@ -3263,10 +3268,13 @@ void drawActiveDialog(cairo_t *cr, const BarServices &svc, const Rect &card,
     pushHit(vs, SrHitKind::DialogClose, doneR, -1, "", kAnimDialogClose);
   }
 
+  double tPop0 = steadyNowMsF();
+  vs.dlgContentMs = tPop0 - tContent0;
   if (contentAlpha < 0.999) {
     cairo_pop_group_to_source(cr);
     cairo_paint_with_alpha(cr, contentAlpha);
   }
+  vs.dlgPopPaintMs = steadyNowMsF() - tPop0;
   cairo_restore(cr); // content transform/alpha
   cairo_restore(cr); // clip
   lui::drawRoundedRect(cr, curRect.x, curRect.y, curRect.w, curRect.h, curR,
@@ -3283,6 +3291,12 @@ void renderSidebarRight(cairo_t *cr, const BarServices &svc, int winW, int winH,
   const auto &cfg = svc.cfg.config();
   const auto &ap = svc.cfg.appearance();
   vs.hits.clear();
+  double tBackdrop0 = steadyNowMsF();
+  vs.dlgBackdropMs = 0.0;
+  vs.dlgShadowMs = 0.0;
+  vs.dlgPushGroupMs = 0.0;
+  vs.dlgContentMs = 0.0;
+  vs.dlgPopPaintMs = 0.0;
 
   Rect card{kCardInsetLeft + vs.slideOffsetX, kCardInsetEdge,
             std::max(100.0, static_cast<double>(winW) - kCardInsetLeft -
@@ -3343,6 +3357,7 @@ void renderSidebarRight(cairo_t *cr, const BarServices &svc, int winW, int winH,
   drawBottomWidgetGroup(cr, svc, bottomR, vs);
 
   // 5. Modal dialog overlay
+  vs.dlgBackdropMs = steadyNowMsF() - tBackdrop0;
   if (vs.activeDialog != RightDialogKind::None || vs.dialogFrac > 0.01) {
     drawActiveDialog(cr, svc, card, vs, nowMs);
   }

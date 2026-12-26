@@ -497,6 +497,7 @@ void SidebarRight::tick(double nowMs) {
         !svc_.network.state().connectingSsid.empty()));
   if (btAnimActive || wifiAnimActive) {
     dirty = true;
+    dlgDirtyReason_ = btAnimActive ? "btDiscovering" : "wifiScanning";
   }
   if (vs_.activeDialog == RightDialogKind::Wifi && vs_.wifiPassFocused) {
     bool caretVis = ((static_cast<uint64_t>(nowMs) / 530) % 2) == 0;
@@ -745,7 +746,48 @@ void SidebarRight::requestRedraw() {
 void SidebarRight::render(cairo_t *cr, int w, int h) {
   uint64_t ts = (lastTickMs_ > 0.0) ? static_cast<uint64_t>(lastTickMs_)
                                     : steadyNowMs();
+  bool logFrame = dialogAnim_.running() || dlgLogFramesLeft_ > 0;
+  double t0 = logFrame ? steadyNowMsF() : 0.0;
   renderSidebarRight(cr, svc_, w, h, vs_, ts);
+  if (logFrame) {
+    double t1 = steadyNowMsF();
+    double dt = (dlgLastFrameMs_ > 0.0) ? (t0 - dlgLastFrameMs_) : 0.0;
+    dlgLastFrameMs_ = t0;
+    if (dlgLogFramesLeft_ > 0)
+      --dlgLogFramesLeft_;
+    const char *kindStr = "none";
+    switch (vs_.activeDialog != RightDialogKind::None ? vs_.activeDialog
+                                                      : vs_.renderedDialog) {
+    case RightDialogKind::Wifi:
+      kindStr = "wifi";
+      break;
+    case RightDialogKind::Bluetooth:
+      kindStr = "bt";
+      break;
+    case RightDialogKind::AudioOutput:
+      kindStr = "audioOut";
+      break;
+    case RightDialogKind::AudioInput:
+      kindStr = "audioIn";
+      break;
+    case RightDialogKind::NightLight:
+      kindStr = "nightLight";
+      break;
+    case RightDialogKind::KdeConnect:
+      kindStr = "kdeConnect";
+      break;
+    default:
+      break;
+    }
+    const char *reason = dialogAnim_.running() ? "dialogAnim" : dlgDirtyReason_;
+    std::fprintf(stderr,
+                 "[dlg=%s t=%.3f dt=%.1fms] total=%.2f backdrop=%.2f "
+                 "shadow=%.2f pushGroup=%.2f content=%.2f popPaint=%.2f "
+                 "dirtyBy=%s\n",
+                 kindStr, vs_.dialogFrac, dt, t1 - t0, vs_.dlgBackdropMs,
+                 vs_.dlgShadowMs, vs_.dlgPushGroupMs, vs_.dlgContentMs,
+                 vs_.dlgPopPaintMs, reason);
+  }
 }
 
 void SidebarRight::openDialog(RightDialogKind kind,
@@ -787,6 +829,9 @@ void SidebarRight::openDialog(RightDialogKind kind,
 
   dialogAnim_.setImmediate(0.0);
   dialogAnim_.animateTo(1.0, motion::spatialDefault(), steadyNowMsF());
+  dlgLogFramesLeft_ = 30;
+  dlgLastFrameMs_ = 0.0;
+  dlgDirtyReason_ = "openDialog";
   if (kind == RightDialogKind::Wifi) {
     svc_.network.enableWifi(true);
     svc_.network.rescanWifi();

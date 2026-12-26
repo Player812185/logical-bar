@@ -1,5 +1,5 @@
 Name:           logical-bar
-Version:        1.0.0
+Version:        1.2.0
 # ALWAYS change this index after rebuilding
 Release:        1%{?dist}
 Summary:        Pure C++20 top bar and sliding sidebars replicating illogical-impulse
@@ -57,7 +57,7 @@ install -d -m 0755 %{buildroot}%{_sysconfdir}/%{name}/tiles.d
 install -d -m 0755 %{buildroot}%{_datadir}/%{name}/tiles.d
 
 %files
-%doc README.md DESCRIPTION.md API_TODO.md
+%doc README.md API_TODO.md
 %{_bindir}/%{name}
 %{_datadir}/%{name}/assets/icons
 %{_sysconfdir}/logical-settings.d/30-logical-bar.json

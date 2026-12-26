@@ -97,6 +97,11 @@ private:
   std::vector<std::string> pendingDismissGroups_;
   bool bottomHeightInit_ = false;
 
+  // Temporary dialog animation timing logs
+  int dlgLogFramesLeft_ = 0;
+  double dlgLastFrameMs_ = 0.0;
+  const char *dlgDirtyReason_ = "none";
+
   // Edit-mode drag candidate (becomes active after >= 6px move)
   bool editDragCandidate_ = false;
   double editDragStartX_ = 0.0;

@@ -155,6 +155,13 @@ struct SidebarRightViewState {
   double todoModalFrac = 0.0;       // 0..1 scrim + scale
   bool useLiveAnims = false;        // true when driven by SidebarRight::open()
 
+  // Temporary dialog animation timing stats (ms)
+  double dlgBackdropMs = 0.0;
+  double dlgShadowMs = 0.0;
+  double dlgPushGroupMs = 0.0;
+  double dlgContentMs = 0.0;
+  double dlgPopPaintMs = 0.0;
+
   // Tile -> Dialog container transform origin state
   Rect dialogOriginRect{};
   double dialogOriginRadius = 24.0;
